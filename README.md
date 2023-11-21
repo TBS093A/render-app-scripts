@@ -45,12 +45,20 @@ spec:
 
 ## Usage
 
-just run following commands for test:
+For first, just display help doc with this command:
+
+```bash
+python ./render.py -h
+```
+
+It will show you every required parameter for start rendering process.
+
+For run rendering process, just type following commands:
 
 ```bash
 blender -b \
     ${BLENDER_MODELS_DIR}/${USER_ID}/${BLENDER_FILE_NAME} \
-    --python ./scripts/render.py \
+    --python ./render.py \
     --user-id ${USER_ID} \ 
 	--render-path ${BLENDER_RENDERS_DIR}/${USER_ID}/${BLENDER_RENDER_NAME} \
 	--callback-address ${BLENDER_RENDER_CALLBACK_ADDRESS_ENDPOINT} \
