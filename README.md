@@ -60,14 +60,14 @@ blender -b \
     ${BLENDER_MODELS_DIR}/${USER_ID}/${BLENDER_FILE_NAME} \
     --python ./render.py \
     --user-id ${USER_ID} \ 
-	--render-path ${BLENDER_RENDERS_DIR}/${USER_ID}/${BLENDER_RENDER_NAME} \
-	--callback-address ${BLENDER_RENDER_CALLBACK_ADDRESS_ENDPOINT} \
-	--render-type ${BLENDER_RENDER_TYPE} \
-	--render-device ${BLENDER_RENDER_DEVICE} \
-	--transparent-background ${BLENDER_RENDER_TRANSPARENT_BACKGROUND} \
-	--color-mode ${BLENDER_RENDER_COLOR_MODE} \
-	--resolution-x ${BLENDER_RENDER_RESOLUTION_X} \
-	--resolution-y ${BLENDER_RENDER_RESOLUTION_Y} \
-	--custom-keyframe ${BLENDER_RENDER_CUSTOM_KEYFRAME} \
-	--custom-camera ${BLENDER_RENDER_CUSTOM_CAMERA};
+    --render-path ${BLENDER_RENDERS_DIR}/${USER_ID}/${BLENDER_RENDER_NAME} \
+    --callback-address ${BLENDER_RENDER_CALLBACK_ADDRESS_ENDPOINT} \
+    --render-type ${BLENDER_RENDER_TYPE} \
+    --render-device ${BLENDER_RENDER_DEVICE} \
+    --transparent-background ${BLENDER_RENDER_TRANSPARENT_BACKGROUND} \
+    --color-mode ${BLENDER_RENDER_COLOR_MODE} \
+    --resolution-x ${BLENDER_RENDER_RESOLUTION_X} \
+    --resolution-y ${BLENDER_RENDER_RESOLUTION_Y} \
+    --custom-keyframe ${BLENDER_RENDER_CUSTOM_KEYFRAME} \
+    --custom-camera ${BLENDER_RENDER_CUSTOM_CAMERA};
 ```
