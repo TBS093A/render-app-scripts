@@ -1,5 +1,6 @@
 import bpy
 
+# visit for updates: https://blender.stackexchange.com/questions/156503/rendering-on-command-line-with-gpu/156680#156680
 
 def enable_gpus(device_type, use_cpus=False):
     preferences = bpy.context.preferences
