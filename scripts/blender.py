@@ -3,22 +3,20 @@ import os
 import requests
 import datetime
 
+import bpy
+
 
 class Render():
     """
     Rendering functionality for scripts (blender usage)
     """
 
-    rendering_startegies = {
-        "Image": { "write_still": True },
-        "Animation": { "animation": True },
-    }
-
     slash = chr(92)
 
     def __init__(
         self,
         user_id: int,
+        model_id: int,
         render_path: str,
         callback_address: str,
         render_type: str = "Image",
@@ -83,10 +81,9 @@ class Render():
 
         self.callback_address = callback_address
         self.render_type = render_type
-        self.render_path = render_path 
+        self.render_path = render_path
 
         try:
-            import bpy
             self.scene = bpy.context.scene
 
             bpy.context.scene.render.film_transparent = transparent_background
@@ -103,7 +100,7 @@ class Render():
             self.scene.render.resolution_y = int(resolution[1])
             self.resolution = resolution
         else:
-            self.resolution = ( 
+            self.resolution = (
                 self.scene.render.resolution_x,
                 self.scene.render.resolution_y
             )
@@ -114,8 +111,7 @@ class Render():
         else:
             self.scene.camera = self.cameras[0]
             self.camera_id = 0
-        
-        self.scene.frame_set(int(setID))
+
 
     @classmethod
     def render(self):
@@ -126,11 +122,11 @@ class Render():
             self.__send_callback_request(
                 payload = { "info": f'{ datetime.datetime.now() } | Start Rendering, by parameters: "{ self.all_parameters }"' }
             )
-            bpy.ops.render.render(self.rendering_startegies[self.render_type])
+            bpy.ops.render.render()
             self.__send_callback_request(
                 payload = { "info": f'{ datetime.datetime.now() } | End Rendering, by parameters: "{ self.all_parameters }"' }
             )
-        except Exception as error: 
+        except Exception as error:
             self.__send_callback_request(
                 payload = { "error": f'{ datetime.datetime.now() } | Error At Rendering: "{ error }", by parameters: "{ self.all_parameters }"' }
             )
@@ -161,4 +157,4 @@ class Render():
         except Exception as error:
             error_message = f'{ datetime.datetime.now() } | Error At Request: "{ error }", used payload: "{ payload }"'
             print(error_message)
-            raise error 
+            raise error
