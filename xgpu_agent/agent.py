@@ -7,7 +7,8 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
+from pathlib import Path
+from typing import Any, TextIO
 
 import httpx
 
@@ -84,6 +85,7 @@ class AttemptExecution:
         self.parser = ProgressParser(assignment.progress)
         self.batcher = LogBatcher(interval=config.log_flush_seconds)
         self._handle: ContainerHandle | None = None
+        self._log: TextIO | None = None  # full container output, next to (not inside) the container's mount
         self._stop = asyncio.Event()
 
     @property
@@ -124,6 +126,10 @@ class AttemptExecution:
         finally:
             if self._handle is not None and not self.state.terminal:
                 await self._handle.stop()
+            if self._log is not None:
+                self._log.close()
+        if paths is not None:
+            await self._upload_log(paths.log)  # before the final status, so a finished attempt has its log
         await self._report_final()
         if paths is not None and not self.config.keep_work_dirs:
             workspace.remove(paths)
@@ -163,6 +169,7 @@ class AttemptExecution:
             slots=self.slots,
         )
         self._raise_if_stopped()
+        self._log = paths.log.open("w", encoding="utf-8")
         self._handle = await self.runner.start(spec)
         if self._stop.is_set():
             await self._handle.stop()
@@ -190,6 +197,7 @@ class AttemptExecution:
     async def _follow(self, handle: ContainerHandle) -> int:
         async def read() -> None:
             async for line in handle.lines():
+                self._log.write(line + "\n")
                 self.state.remember(line)
                 self.batcher.add(line)
                 progress = self.parser.feed(line)
@@ -229,6 +237,16 @@ class AttemptExecution:
                 return
             if not final:
                 return
+
+    async def _upload_log(self, log: Path) -> None:
+        """Best effort: the full container output to object storage (the backend keeps only a tail).
+        Not for a stopped attempt, whose task already belongs to another one."""
+        if self.assignment.log_upload is None or self.state.stop_requested or not log.is_file():
+            return
+        try:
+            await self.transfer.put(self.assignment.log_upload, log)
+        except Exception as exc:
+            logger.warning("attempt %s: full log not uploaded (%s)", self.attempt_id, exc)
 
     async def _report_final(self) -> None:
         body = self.state.final_event()

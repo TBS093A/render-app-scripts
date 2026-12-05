@@ -18,6 +18,8 @@ class Transfer(Protocol):
 
     async def upload(self, target: UploadTarget, key: str, source: Path) -> None: ...
 
+    async def put(self, url: str, source: Path) -> None: ...
+
 
 def upload_form_fields(target: UploadTarget, key: str) -> dict[str, str]:
     """Policy fields plus the object key. ``key`` always wins over a ``${filename}`` template."""
@@ -55,16 +57,31 @@ class HttpTransfer:
 
     async def upload(self, target: UploadTarget, key: str, source: Path) -> None:
         fields = upload_form_fields(target, key)
+
+        async def send() -> httpx.Response:
+            with source.open("rb") as handle:
+                # S3/MinIO require the file to be the last form part; httpx puts files after data.
+                return await self._http.post(target.url, data=fields, files={"file": (source.name, handle)})
+
+        await self._send_with_retry(send, key)
+
+    async def put(self, url: str, source: Path) -> None:
+        """Upload one file to a presigned PUT URL."""
+
+        async def send() -> httpx.Response:
+            return await self._http.put(url, content=source.read_bytes())
+
+        await self._send_with_retry(send, source.name)
+
+    async def _send_with_retry(self, send, what: str) -> None:
         for attempt in range(1, self.retries + 1):
             try:
-                with source.open("rb") as handle:
-                    # S3/MinIO require the file to be the last form part; httpx puts files after data.
-                    response = await self._http.post(target.url, data=fields, files={"file": (source.name, handle)})
+                response = await send()
                 response.raise_for_status()
                 return
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:
                 if attempt == self.retries or (
                     isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500
                 ):
-                    raise RuntimeError(f"upload of {key} failed: {exc}") from exc
-                logger.warning("upload of %s failed (%s), retrying", key, exc)
+                    raise RuntimeError(f"upload of {what} failed: {exc}") from exc
+                logger.warning("upload of %s failed (%s), retrying", what, exc)

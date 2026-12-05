@@ -83,13 +83,50 @@ def test_download_failure_fails_the_attempt_without_starting_a_container(config)
     assert runner.handles == []
 
 
+LOGGED = assignment(log={"upload": "http://storage/1/logs/job-1/7.log?sig"})
+
+
+@pytest.mark.parametrize(
+    ("script", "phase"),
+    [
+        (Script(lines=["Fra:5", "Saved: frame 5"]), Phase.SUCCEEDED),
+        (Script(lines=["Fra:5", "CUDA error: out of memory"], code=1), Phase.FAILED),
+    ],
+)
+def test_full_log_is_uploaded_before_the_final_status(config, script, phase):
+    class Ordered(FakeTransfer):
+        async def put(self, url, source):
+            await super().put(url, source)
+            self.events_before_log = len(client.events)
+
+    client = FakeClient()
+    transfer = Ordered()
+    execution, _, _ = execute(config, FakeRunner(script), transfer=transfer, client=client, a=LOGGED)
+    assert asyncio.run(execution.run()) == phase
+    assert transfer.puts == [("http://storage/1/logs/job-1/7.log?sig", "\n".join(script.lines) + "\n")]
+    assert client.statuses(7)[-1] == phase.value
+    final_index = len(client.events) - 1
+    assert final_index == transfer.events_before_log  # the final status is the first event after the log
+
+
+def test_failed_log_upload_does_not_fail_the_attempt(config):
+    class Broken(FakeTransfer):
+        async def put(self, url, source):
+            raise RuntimeError("upload of attempt.log failed: 403")
+
+    execution, client, _ = execute(config, FakeRunner(blender_script), transfer=Broken(), a=LOGGED)
+    assert asyncio.run(execution.run()) == Phase.SUCCEEDED
+    assert client.statuses(7) == ["RUNNING", "SUCCEEDED"]
+
+
 def test_backend_stop_answer_stops_the_container_and_sends_no_final_status(config):
     runner = FakeRunner(Script(lines=["Fra:5"], hang=True))
     client = FakeClient(stop_after=2)  # RUNNING accepted, first log batch answered with stop
-    execution, client, _ = execute(config, runner, client=client)
+    execution, client, transfer = execute(config, runner, client=client, a=LOGGED)
     assert asyncio.run(asyncio.wait_for(execution.run(), 5)) == Phase.STOPPED
     assert runner.handles[0].stopped
     assert client.statuses(7) == ["RUNNING"]
+    assert transfer.puts == []  # a stopped attempt's task belongs to another attempt now
 
 
 def test_stop_while_downloading_aborts_before_the_container(config):
