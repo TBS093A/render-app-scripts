@@ -113,6 +113,7 @@ class FakeTransfer:
         self.block = block
         self.downloads: list[tuple[str, Path]] = []
         self.uploads: list[tuple[str, str, bytes, dict]] = []  # (url, key, content, fields)
+        self.puts: list[tuple[str, str]] = []  # (url, text): full logs
 
     async def download(self, url: str, dest: Path) -> None:
         self.downloads.append((url, dest))
@@ -125,6 +126,9 @@ class FakeTransfer:
 
     async def upload(self, target: UploadTarget, key: str, source: Path) -> None:
         self.uploads.append((target.url, key, source.read_bytes(), dict(target.fields)))
+
+    async def put(self, url: str, source: Path) -> None:
+        self.puts.append((url, source.read_text()))
 
 
 class FakeClient:

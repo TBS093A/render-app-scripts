@@ -111,6 +111,11 @@ class AttemptPaths:
     output_dir: Path | None
 
     @property
+    def log(self) -> Path:
+        """Full container output; outside ``work``, so the container cannot replace it."""
+        return self.root / "attempt.log"
+
+    @property
     def mounts(self) -> list[tuple[Path, str]]:
         return [(self.work, CONTAINER_WORK_ROOT)]
 

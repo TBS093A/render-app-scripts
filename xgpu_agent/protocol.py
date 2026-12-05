@@ -112,10 +112,12 @@ class Assignment:
     inputs: list[InputFile] = field(default_factory=list)
     outputs: Outputs = field(default_factory=Outputs)
     progress: ProgressSpec | None = None
+    log_upload: str | None = None  # presigned PUT for the full container log
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Assignment:
         outputs = data.get("outputs") or {}
+        log_upload = (data.get("log") or {}).get("upload")
         upload = outputs.get("upload")
         progress = data.get("progress")
         return cls(
@@ -146,6 +148,7 @@ class Assignment:
             )
             if progress and progress.get("pattern")
             else None,
+            log_upload=str(log_upload) if log_upload else None,
         )
 
 
