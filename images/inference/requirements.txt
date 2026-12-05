@@ -1,0 +1,8 @@
+# On top of the base image's PyTorch. transformers' pipelines: text (feature-extraction), speech
+# (Whisper), vision (image-to-text, image-classification).
+transformers==4.46.3
+tokenizers==0.20.3
+sentencepiece==0.2.0
+protobuf==5.28.3
+safetensors==0.4.5
+pillow==11.0.0
