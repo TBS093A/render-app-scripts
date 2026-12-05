@@ -19,10 +19,12 @@ class Slots:
     """Holds every attempt the backend gave this node until the agent releases it.
 
     Held attempts (queued and running) are all reported in ``running_attempt_ids``, so their leases are
-    renewed and the backend does not deliver them again. At most ``limit`` run at the same time.
+    renewed and the backend does not deliver them again. At most ``limit`` run at the same time; the limit
+    is the server's ``tasks_limit`` from the backend (1 until the backend has said otherwise). Lowering it
+    never stops running attempts, it only holds back new ones.
     """
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int = 1) -> None:
         self.limit = max(1, int(limit))
         self._running: dict[int, Assignment] = {}
         self._queued: OrderedDict[int, Assignment] = OrderedDict()
@@ -41,8 +43,16 @@ class Slots:
     def free(self) -> int:
         return self.limit - len(self._running)
 
+    def resize(self, limit: int | None) -> list[Assignment]:
+        """Applies the backend's tasks_limit; returns queued attempts that may start now."""
+        if limit is not None:
+            self.limit = max(1, int(limit))
+        return self._fill()
+
     def on_heartbeat(self, response: HeartbeatResponse) -> Decision:
         decision = Decision()
+        if response.tasks_limit is not None:
+            self.limit = max(1, response.tasks_limit)
         for attempt_id in response.cancel:
             if attempt_id in self._running:
                 decision.stop_running.append(attempt_id)  # released when its runner finishes

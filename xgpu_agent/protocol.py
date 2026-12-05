@@ -78,6 +78,25 @@ class ProgressSpec:
 
 
 @dataclass(frozen=True)
+class Requirements:
+    """What the task needs from the node; the scheduler already matched them, the agent sizes the
+    container by them (no GPU access for a CPU task)."""
+
+    gpu: bool = True
+    min_gpu_memory_mb: int = 0
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> Requirements:
+        data = data or {}
+        return cls(gpu=bool(data.get("gpu", True)), min_gpu_memory_mb=int(data.get("min_gpu_memory_mb") or 0))
+
+
+def _tasks_limit(data: dict[str, Any]) -> int | None:
+    value = data.get("tasks_limit")
+    return max(1, int(value)) if value is not None else None
+
+
+@dataclass(frozen=True)
 class Assignment:
     attempt_id: int
     job_id: str
@@ -88,6 +107,7 @@ class Assignment:
     rank: int = 0
     group_size: int = 1
     lease_seconds: int = 60
+    requirements: Requirements = field(default_factory=Requirements)
     env: dict[str, str] = field(default_factory=dict)
     inputs: list[InputFile] = field(default_factory=list)
     outputs: Outputs = field(default_factory=Outputs)
@@ -108,6 +128,7 @@ class Assignment:
             rank=int(data.get("rank") or 0),
             group_size=int(data.get("group_size") or 1),
             lease_seconds=int(data.get("lease_seconds") or 60),
+            requirements=Requirements.from_dict(data.get("requirements")),
             env={str(k): str(v) for k, v in (data.get("env") or {}).items()},
             inputs=[InputFile(url=str(i["url"]), path=str(i["path"])) for i in data.get("inputs") or []],
             outputs=Outputs(
@@ -133,6 +154,7 @@ class HeartbeatResponse:
     assignments: list[Assignment]
     cancel: list[int]
     heartbeat_interval_seconds: float
+    tasks_limit: int | None = None  # parallel attempts the owner allows (PUT /servers/{id}); can change
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> HeartbeatResponse:
@@ -140,6 +162,24 @@ class HeartbeatResponse:
             assignments=[Assignment.from_dict(a) for a in data.get("assignments") or []],
             cancel=[int(i) for i in data.get("cancel") or []],
             heartbeat_interval_seconds=float(data.get("heartbeat_interval_seconds") or 15),
+            tasks_limit=_tasks_limit(data),
+        )
+
+
+@dataclass(frozen=True)
+class SelfResponse:
+    server_id: int
+    capabilities: list[str]
+    site: str | None
+    tasks_limit: int | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SelfResponse:
+        return cls(
+            server_id=int(data["server_id"]),
+            capabilities=list(data.get("capabilities") or []),
+            site=data.get("site"),
+            tasks_limit=_tasks_limit(data),
         )
 
 
@@ -225,8 +265,8 @@ class AgentClient:
             )
         return response.json()
 
-    async def update_self(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return await self._call("PUT", "/self", payload)
+    async def update_self(self, payload: dict[str, Any]) -> SelfResponse:
+        return SelfResponse.from_dict(await self._call("PUT", "/self", payload))
 
     async def heartbeat(self, running_attempt_ids: list[int], metrics: dict[str, Any] | None) -> HeartbeatResponse:
         data = await self._call("POST", "/heartbeat", heartbeat_payload(running_attempt_ids, metrics))

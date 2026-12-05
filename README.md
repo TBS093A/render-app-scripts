@@ -21,8 +21,10 @@ How it works:
    plus the last log lines).
 4. When the heartbeat lists an attempt in `cancel`, or an event answer says `stop: true`, it stops the
    container and reports nothing more (the backend already ended the attempt).
-5. At most `XGPU_TASKS_LIMIT` attempts run at the same time; extra assignments wait in a local queue and
-   their leases are still renewed.
+5. At most `tasks_limit` attempts run at the same time. The limit is the server's setting in the
+   backend: the agent reads it from the `PUT /self` answer and from every heartbeat, so a change by the
+   owner (`PUT /servers/{id}`) applies without a restart (lowering it never stops running attempts).
+   Extra assignments wait in a local queue and their leases are still renewed.
 6. On SIGTERM/SIGINT it stops running containers and reports them `FAILED` ("agent shut down"), so the
    backend retries them right away instead of waiting for the lease to expire. On start it removes
    containers left behind by a previous run (label `xgpu.agent=1`).
@@ -118,8 +120,10 @@ Attempts run untrusted workloads, so each container gets the same sandbox, built
 - `--read-only` root filesystem; writable are only `/work` (the attempt directory) and a tmpfs `/tmp`
 - a non-root user, `--cap-drop ALL`, `--security-opt no-new-privileges`
 - `--cpus` and `--memory` per slot: the host's CPUs and RAM (minus 1 CPU and 1 GiB for the system)
-  divided by `XGPU_TASKS_LIMIT`, and `--pids-limit`
-- `--gpus` only when the host has an NVIDIA GPU (`XGPU_GPUS=auto`)
+  divided by the backend's `tasks_limit` when the container starts, and `--pids-limit`
+- `--gpus` only when the task needs a GPU (`requirements.gpu` of the assignment) and the node has GPU
+  access (`XGPU_GPUS=auto`: an NVIDIA GPU is present); a GPU task on a node without GPU access fails
+  at once with a clear error instead of rendering on the wrong device
 
 The container user is the agent's own user when the agent is not root (the service runs as
 `xgpu-agent`), so the attempt files stay readable and removable by the agent. A root agent runs
@@ -135,7 +139,6 @@ containers as 10001:10001 (the image user) and hands the attempt directory over 
 | `XGPU_SITE` | backend keeps its value (`default`) | Site name; gangs (multi-node jobs) are placed on one site |
 | `XGPU_LABELS` | none | `key=value,key=value` labels for the scheduler |
 | `XGPU_WORK_DIR` | `/var/lib/xgpu-agent` | Per-attempt directories (`attempt-<id>/work` is mounted at `/work`) |
-| `XGPU_TASKS_LIMIT` | `1` | Attempts run in parallel; keep it equal to the server's `tasks_limit` in the backend |
 | `XGPU_GPUS` | `auto` | `auto` (all GPUs if the host has any, else none), `none`, `all` or a `--gpus` value like `"device=0"` |
 | `XGPU_CONTAINER_USER` | `auto` | `uid[:gid]` of the containers; `auto`: the agent's user, or 10001 when the agent is root |
 | `XGPU_CONTAINER_NETWORK` | `none` | Docker network of the containers; change only for workloads that need one |
@@ -155,7 +158,7 @@ containers as 10001:10001 (the image user) and hands the attempt directory over 
 | `protocol.py` | The whole wire protocol (messages, limits, HTTP client); the spec to port to Go or Rust |
 | `progress.py` | Pure: log line → progress, batching of log lines into events |
 | `attempt.py` | Pure: attempt state machine, container/host path mapping |
-| `slots.py` | Pure: `tasks_limit`, local queue, heartbeat `cancel` handling |
+| `slots.py` | Pure: the backend's `tasks_limit`, local queue, heartbeat `cancel` handling |
 | `container.py` | Pure: container sandbox and limits (`RunPolicy`), the only place that builds `docker run` |
 | `config.py` | Parsing of the `XGPU_*` variables |
 | `runner.py` | I/O: containers through the docker CLI |
@@ -175,7 +178,7 @@ Three levels, each slower and more real:
 
 | Level | Command | What runs |
 | --- | --- | --- |
-| unit | `.venv/bin/pytest -m "not integration"` | logic, the agent against fakes; no docker, no backend |
+| unit | `.venv/bin/pytest -m "not integration and not e2e"` | logic, the agent against fakes; no docker, no backend |
 | integration | `XGPU_IT_BACKEND_PYTHON=... .venv/bin/pytest -m integration` | backend (subprocess) + PostgreSQL in docker, real agent loop, fake containers and storage; the docker runner and sandbox on `busybox` |
 | e2e | `.venv/bin/pytest -m e2e` | backend image + PostgreSQL + MinIO in docker, the `xgpu-agent` CLI with real docker and the Blender image, a generated `.blend` rendered on the CPU; checks the frames in MinIO and the `ThreeDRender` record |
 
@@ -191,8 +194,9 @@ The backend is taken from `XGPU_IT_BACKEND_REPO` (default: `../render-app-backen
 the committed `XGPU_IT_BACKEND_REF` (default: `feat/platform-core`), so work in progress in that
 checkout does not break the suite; `XGPU_IT_BACKEND_REF=worktree` tests its files as they are.
 
-Known limits of the e2e setup: MinIO no longer publishes Docker images, so the tests use Chainguard's
-build (`chainguard/minio`, pinned by digest); the backend does not create its bucket, the test does.
+MinIO no longer publishes Docker images, so the tests use Chainguard's build (`chainguard/minio`,
+pinned by digest, the same as the backend's Helm chart). The e2e test uploads the `.blend` the way a
+client does: `POST /3d/models`, then `PUT` to the returned `upload_url`.
 
 ## Legacy render scripts (Jenkins)
 

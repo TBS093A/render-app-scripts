@@ -19,7 +19,6 @@ from pathlib import Path
 import pytest
 from support import (
     BackendApi,
-    Minio,
     backend_env,
     backend_source,
     container,
@@ -49,7 +48,6 @@ def stack(tmp_path_factory):
         pytest.skip(f"{BLENDER_IMAGE} is missing: docker build -t {BLENDER_IMAGE} images/blender")
     docker("build", "-q", "-t", BACKEND_IMAGE, str(source))
     with postgres() as database_url, minio() as s3:
-        s3.client().make_bucket(s3.bucket)  # the backend does not create its bucket (see README)
         port = free_port()
         env = backend_env(
             database_url,
@@ -93,7 +91,6 @@ def start_agent(url: str, token: str, work_dir: Path, log_path: Path) -> subproc
         "XGPU_CAPABILITIES": "blender-render",
         "XGPU_SITE": "e2e",
         "XGPU_WORK_DIR": str(work_dir),
-        "XGPU_TASKS_LIMIT": "2",
         "XGPU_LOG_FLUSH_SECONDS": "0.5",
     }
     with log_path.open("w") as log:
@@ -105,10 +102,8 @@ def test_blender_job_renders_on_cpu_into_minio(stack, scene, tmp_path):
     api = BackendApi(url)
     user = api.user()
 
-    # the catalog flow: create the model record, upload the file with the keys it returns
-    model = api.model(user, name="e2e-cube")
-    uploader = Minio(s3.endpoint, model["access_key"], model["secret_key"], s3.bucket).client()
-    uploader.fput_object(s3.bucket, model["path"], str(scene))
+    # the catalog flow: create the model record, PUT the file to the presigned URL it returns
+    model = api.model(user, name="e2e-cube", content=scene.read_bytes())
 
     server = api.server(user, tasks_limit=2, name="e2e-node")
     job = api.render_job(
@@ -148,5 +143,9 @@ def test_blender_job_renders_on_cpu_into_minio(stack, scene, tmp_path):
     assert render["job_id"] == job["id"] and render["path"] == prefix and render["name"] == "e2e-cube"
 
     log = agent_log.read_text()
-    assert "gpus=none" in log and "network=none" in log  # CPU host: no --gpus, sandboxed
+    assert "tasks_limit=2" in log  # slots come from the server in the backend
+    started = [line for line in log.splitlines() if "starting container:" in line]
+    assert len(started) == 2
+    assert all("--network none" in line and "--read-only" in line for line in started)  # sandboxed
+    assert not any("--gpus" in line for line in started)  # device=CPU: requirements.gpu is false
     assert agent.returncode == 0

@@ -1,7 +1,6 @@
 """Attempt execution and the agent loop against fakes (no docker, no backend)."""
 
 import asyncio
-from dataclasses import replace
 from functools import partial
 
 import pytest
@@ -43,9 +42,18 @@ def test_successful_render_reports_running_progress_logs_and_uploads(config):
     assert spec.name == "xgpu-attempt-7" and spec.image == "linuxserver/blender:4.2.3"
     assert spec.mounts == [(config.work_dir / "attempt-7" / "work", "/work")]
     assert spec.env["XGPU_ATTEMPT_ID"] == "7"
+    assert spec.gpu is True and spec.slots == 1  # requirements default to a GPU task
     assert transfer.downloads[0][1].name == "scene.blend"
     assert [key for _, key, _, _ in transfer.uploads] == [f"1/renders/job-1/frame_000{f}.png" for f in (5, 6, 7, 8)]
     assert not (config.work_dir / "attempt-7").exists()  # work dir cleaned up
+
+
+def test_cpu_task_asks_for_a_container_without_gpu(config):
+    runner = FakeRunner(blender_script)
+    cpu = assignment(requirements={"gpu": False, "min_gpu_memory_mb": 0})
+    execution, _, _ = execute(config, runner, a=cpu)
+    assert asyncio.run(execution.run()) == Phase.SUCCEEDED
+    assert runner.handles[0].spec.gpu is False
 
 
 def test_progress_is_batched_about_once_per_flush_interval(config):
@@ -120,10 +128,10 @@ def make_agent(config, client, runner, transfer=None):
 
 
 def test_agent_registers_runs_assignments_within_tasks_limit_and_cancels(config):
-    client = FakeClient()
+    client = FakeClient(tasks_limit=2)  # the backend's tasks_limit, given at registration
     hang = Script(lines=["Fra:5"], hang=True)
     runner = FakeRunner(lambda spec: hang if spec.name == "xgpu-attempt-3" else blender_script(spec, delay=0.05))
-    agent = make_agent(replace(config, tasks_limit=2), client, runner)
+    agent = make_agent(config, client, runner)
     client.responses = [HeartbeatResponse([assignment(1), assignment(2), assignment(3)], [], 0.05)]
 
     async def scenario():
@@ -151,6 +159,8 @@ def test_agent_registers_runs_assignments_within_tasks_limit_and_cancels(config)
     # never more than two at once: attempt 3 started only after 1 or 2 finished
     starts = [h.spec.name for h in runner.handles]
     assert starts.index("xgpu-attempt-3") == 2
+    # each container is sized for a host shared by two slots
+    assert {h.spec.slots for h in runner.handles} == {2}
 
 
 def test_agent_shutdown_fails_running_attempts(config):

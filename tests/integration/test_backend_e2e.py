@@ -54,14 +54,13 @@ def backend(tmp_path_factory):
                 process.kill()
 
 
-def agent_for(url: str, token: str, work_dir: Path, runner, transfer, tasks_limit: int) -> tuple[Agent, AgentClient]:
+def agent_for(url: str, token: str, work_dir: Path, runner, transfer) -> tuple[Agent, AgentClient]:
     config = Config(
         backend_url=url,
         server_token=token,
         site="it-lab",
         labels={"suite": "integration"},
         work_dir=work_dir,
-        tasks_limit=tasks_limit,
         log_flush_seconds=0.2,
     )
     client = AgentClient(url, token)
@@ -102,10 +101,12 @@ def test_blender_render_job_runs_to_succeeded(backend, tmp_path):
 
     runner = FakeRunner(partial(blender_script, delay=0.15))
     transfer = FakeTransfer()
-    agent, client = agent_for(backend, server["token"], tmp_path, runner, transfer, tasks_limit=2)
+    agent, client = agent_for(backend, server["token"], tmp_path, runner, transfer)
 
     asyncio.run(run_until(agent, client, lambda: api.job(user, job["id"])["status"] == "SUCCEEDED", timeout=90))
 
+    assert agent.slots.limit == 2  # the server's tasks_limit, from the backend
+    assert {h.spec.slots for h in runner.handles} == {2}
     done = api.job(user, job["id"])
     assert done["progress"] == 1.0
     assert {t["status"] for t in done["tasks"]} == {"SUCCEEDED"}
@@ -140,7 +141,7 @@ def test_cancelled_job_stops_the_container(backend, tmp_path):
 
     runner = FakeRunner(Script(lines=["Fra:1 Mem:1M"], hang=True))
     transfer = FakeTransfer()
-    agent, client = agent_for(backend, server["token"], tmp_path, runner, transfer, tasks_limit=1)
+    agent, client = agent_for(backend, server["token"], tmp_path, runner, transfer)
 
     def running_then_cancel() -> bool:
         if not runner.handles:
@@ -156,3 +157,19 @@ def test_cancelled_job_stops_the_container(backend, tmp_path):
     assert runner.handles[0].stopped
     assert transfer.uploads == []
     assert not any(e.state.phase == Phase.FAILED for e in agent.executions.values())
+
+
+def test_agent_follows_tasks_limit_changed_by_the_owner(backend, tmp_path):
+    api = BackendApi(backend)
+    user = api.user()
+    server = api.server(user, tasks_limit=1)
+    agent, client = agent_for(backend, server["token"], tmp_path, FakeRunner(), FakeTransfer())
+    changed = []
+
+    def resized() -> bool:
+        if not changed and agent.slots.limit == 1:  # registered with the initial limit
+            api.update_server(user, server["id"], tasks_limit=3)
+            changed.append(True)
+        return agent.slots.limit == 3
+
+    asyncio.run(run_until(agent, client, resized, timeout=30))

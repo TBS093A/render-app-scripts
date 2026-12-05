@@ -14,7 +14,7 @@ from xgpu_agent.runner import DockerRunner
 pytestmark = pytest.mark.integration
 
 IMAGE = "busybox:1.36"
-POLICY = RunPolicy(user=(os.geteuid(), os.getegid()), cpus=1, memory_mb=256)
+POLICY = RunPolicy(host_cpus=1, host_memory_mb=256, slot_cpus=1, slot_memory_mb=256, user=(os.geteuid(), os.getegid()))
 
 
 @pytest.fixture(scope="module")

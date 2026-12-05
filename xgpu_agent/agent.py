@@ -23,6 +23,7 @@ from xgpu_agent.protocol import (
     AuthError,
     EventResponse,
     ProtocolError,
+    SelfResponse,
     event_payload,
     self_payload,
 )
@@ -68,6 +69,7 @@ class AttemptExecution:
         runner: ContainerRunner,
         transfer: Transfer,
         clock: Callable[[], float] = time.monotonic,
+        slots: int = 1,
         final_event_tries: int = 8,
     ) -> None:
         self.assignment = assignment
@@ -76,6 +78,7 @@ class AttemptExecution:
         self.runner = runner
         self.transfer = transfer
         self.clock = clock
+        self.slots = slots  # how many attempt containers share the host when this one starts
         self.final_event_tries = final_event_tries
         self.state = AttemptState(assignment.attempt_id)
         self.parser = ProgressParser(assignment.progress)
@@ -151,7 +154,13 @@ class AttemptExecution:
             "XGPU_GROUP_SIZE": str(a.group_size),
         }
         spec = ContainerSpec(
-            name=f"xgpu-attempt-{a.attempt_id}", image=a.image, command=a.command, env=env, mounts=paths.mounts
+            name=f"xgpu-attempt-{a.attempt_id}",
+            image=a.image,
+            command=a.command,
+            env=env,
+            mounts=paths.mounts,
+            gpu=a.requirements.gpu,
+            slots=self.slots,
         )
         self._raise_if_stopped()
         self._handle = await self.runner.start(spec)
@@ -274,14 +283,14 @@ class Agent:
         self.transfer = transfer
         self.inventory = inventory or sysinfo.inventory
         self.metrics = metrics or sysinfo.metrics
-        self.slots = Slots(config.tasks_limit)
+        self.slots = Slots()  # sized by the backend (tasks_limit) on registration and every heartbeat
         self.executions: dict[int, AttemptExecution] = {}
         self._tasks: set[asyncio.Task] = set()
         self._fatal: BaseException | None = None
         self._wake = asyncio.Event()
         self._interval = 5.0
 
-    async def register(self) -> dict:
+    async def register(self) -> SelfResponse:
         hardware = await asyncio.to_thread(self.inventory)
         payload = self_payload(
             gpu=hardware.get("gpu"),
@@ -292,9 +301,11 @@ class Agent:
             labels=self.config.labels or None,
         )
         result = await self.client.update_self(payload)
+        for assignment in self.slots.resize(result.tasks_limit):
+            self._launch(assignment)
         logger.info(
-            "registered as server %s (site=%s, capabilities=%s, gpus=%d)",
-            result.get("server_id"), result.get("site"), result.get("capabilities"), len(payload["gpu"] or []),
+            "registered as server %s (site=%s, capabilities=%s, gpus=%d, tasks_limit=%d)",
+            result.server_id, result.site, result.capabilities, len(payload["gpu"] or []), self.slots.limit,
         )  # fmt: skip
         return result
 
@@ -355,7 +366,12 @@ class Agent:
             assignment.attempt_id, assignment.job_id, assignment.task_id, assignment.workload_type,
         )  # fmt: skip
         execution = AttemptExecution(
-            assignment, config=self.config, client=self.client, runner=self.runner, transfer=self.transfer
+            assignment,
+            config=self.config,
+            client=self.client,
+            runner=self.runner,
+            transfer=self.transfer,
+            slots=self.slots.limit,
         )
         self.executions[assignment.attempt_id] = execution
         task = asyncio.create_task(self._run_execution(execution), name=f"attempt-{assignment.attempt_id}")

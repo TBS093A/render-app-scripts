@@ -1,5 +1,6 @@
 """Agent configuration from environment variables (see README). Parsing only; ``auto`` values are
-resolved against the host in ``container.build_policy``."""
+resolved against the host in ``container.build_policy``. How many attempts run in parallel is not
+configured here: it is the server's ``tasks_limit`` in the backend."""
 
 from __future__ import annotations
 
@@ -58,7 +59,6 @@ class Config:
     site: str | None = None
     labels: dict[str, str] = field(default_factory=dict)
     work_dir: Path = Path("/var/lib/xgpu-agent")
-    tasks_limit: int = 1
     log_flush_seconds: float = 1.0
     keep_work_dirs: bool = False
     # container sandbox (see container.RunPolicy)
@@ -87,7 +87,6 @@ class Config:
             site=env.get("XGPU_SITE") or None,
             labels=_labels(env.get("XGPU_LABELS")),
             work_dir=Path(env.get("XGPU_WORK_DIR") or "/var/lib/xgpu-agent").expanduser(),
-            tasks_limit=_number(env, "XGPU_TASKS_LIMIT", int, 1, minimum=1),
             log_flush_seconds=_number(env, "XGPU_LOG_FLUSH_SECONDS", float, 1.0, minimum=0.05),
             keep_work_dirs=_bool(env.get("XGPU_KEEP_WORK_DIRS"), False),
             docker=env.get("XGPU_DOCKER_BIN") or "docker",

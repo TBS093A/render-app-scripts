@@ -10,6 +10,8 @@ from xgpu_agent.container import (
     ContainerSpec,
     HostFacts,
     PolicyError,
+    ResourceError,
+    Resources,
     RunPolicy,
     build_policy,
     docker_run_args,
@@ -52,13 +54,32 @@ def test_resolve_user():
 
 
 def test_build_policy_from_config_and_host():
-    gpu = build_policy(replace(CONFIG, tasks_limit=3), GPU_HOST)
-    assert gpu == RunPolicy(user=(1000, 1000), gpus="all", cpus=5.0, memory_mb=21504)
+    gpu = build_policy(CONFIG, GPU_HOST)
+    assert gpu == RunPolicy(host_cpus=16, host_memory_mb=65536, user=(1000, 1000), gpus="all")
     cpu = build_policy(
         replace(CONFIG, slot_cpus=1.5, slot_memory_mb=1024, docker_extra_args=("--shm-size", "1g")), CPU_HOST
     )
-    assert (cpu.user, cpu.gpus, cpu.cpus, cpu.memory_mb) == ((10001, 10001), None, 1.5, 1024)
+    assert (cpu.user, cpu.gpus, cpu.slot_cpus, cpu.slot_memory_mb) == ((10001, 10001), None, 1.5, 1024)
     assert cpu.network == "none" and cpu.read_only and cpu.extra_args == ("--shm-size", "1g")
+
+
+def test_resources_follow_the_slot_count_and_the_task_gpu_need():
+    gpu_node = build_policy(CONFIG, GPU_HOST)
+    assert gpu_node.resources(slots=1, gpu=True) == Resources(cpus=15.0, memory_mb=64512, gpus="all")
+    assert gpu_node.resources(slots=3, gpu=True) == Resources(cpus=5.0, memory_mb=21504, gpus="all")
+    # a CPU task on a GPU node gets no GPU access
+    assert gpu_node.resources(slots=3, gpu=False) == Resources(cpus=5.0, memory_mb=21504, gpus=None)
+    fixed = replace(gpu_node, slot_cpus=2, slot_memory_mb=4096)
+    assert fixed.resources(slots=8, gpu=False) == Resources(cpus=2, memory_mb=4096, gpus=None)
+
+
+def test_gpu_task_on_a_node_without_gpu_access_is_refused():
+    cpu_node = build_policy(CONFIG, CPU_HOST)
+    assert cpu_node.resources(slots=1, gpu=False).gpus is None
+    with pytest.raises(ResourceError):
+        cpu_node.resources(slots=1, gpu=True)
+    with pytest.raises(ResourceError):
+        build_policy(replace(CONFIG, gpus="none"), GPU_HOST).resources(slots=1, gpu=True)
 
 
 def test_docker_run_args_sandbox_limits_and_attempt():
@@ -68,8 +89,12 @@ def test_docker_run_args_sandbox_limits_and_attempt():
         command=["blender", "-b"],
         env={"B": "2", "A": "1"},
         mounts=[(Path("/var/lib/xgpu-agent/attempt-1/work"), "/work")],
+        gpu=True,
+        slots=2,
     )
-    policy = RunPolicy(user=(10001, 10001), gpus="all", cpus=2.5, memory_mb=4096, extra_args=("--shm-size", "1g"))
+    policy = RunPolicy(
+        host_cpus=6, host_memory_mb=9216, user=(10001, 10001), gpus="all", extra_args=("--shm-size", "1g")
+    )
     assert docker_run_args(spec, policy) == [
         "docker", "run", "--rm", "--name", "xgpu-attempt-1", "--label", "xgpu.agent=1",
         "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -82,7 +107,9 @@ def test_docker_run_args_sandbox_limits_and_attempt():
     ]  # fmt: skip
 
 
-def test_cpu_only_node_gets_no_gpus_flag():
-    args = docker_run_args(ContainerSpec(name="n", image="i", command=[]), build_policy(CONFIG, CPU_HOST))
-    assert "--gpus" not in args
+def test_cpu_task_gets_no_gpus_flag_even_on_a_gpu_node():
+    spec = ContainerSpec(name="n", image="i", command=[], gpu=False)
+    for host in (GPU_HOST, CPU_HOST):
+        assert "--gpus" not in docker_run_args(spec, build_policy(CONFIG, host))
+    args = docker_run_args(spec, build_policy(CONFIG, CPU_HOST))
     assert args[args.index("--user") + 1] == "10001:10001"

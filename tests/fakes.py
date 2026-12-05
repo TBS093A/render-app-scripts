@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from xgpu_agent.container import ContainerSpec
-from xgpu_agent.protocol import CONTAINER_WORK_ROOT, EventResponse, HeartbeatResponse, UploadTarget
+from xgpu_agent.protocol import CONTAINER_WORK_ROOT, EventResponse, HeartbeatResponse, SelfResponse, UploadTarget
 
 
 @dataclass
@@ -130,22 +130,27 @@ class FakeTransfer:
 class FakeClient:
     """Records events; ``stop_after`` makes the n-th event (1-based) answer stop=True."""
 
-    def __init__(self, stop_after: int | None = None) -> None:
+    def __init__(self, stop_after: int | None = None, tasks_limit: int = 1) -> None:
         self.events: list[tuple[int, dict]] = []
         self.heartbeats: list[list[int]] = []
         self.responses: list[HeartbeatResponse] = []
         self.self_payloads: list[dict] = []
         self.stop_after = stop_after
+        self.tasks_limit = tasks_limit  # the server's tasks_limit in the "backend"
 
-    async def update_self(self, payload: dict) -> dict:
+    async def update_self(self, payload: dict) -> SelfResponse:
         self.self_payloads.append(payload)
-        return {"server_id": 1, "capabilities": payload["capabilities"], "site": payload["site"]}
+        return SelfResponse(
+            server_id=1, capabilities=payload["capabilities"], site=payload["site"], tasks_limit=self.tasks_limit
+        )
 
     async def heartbeat(self, running, metrics) -> HeartbeatResponse:
         self.heartbeats.append(list(running))
         if self.responses:
-            return self.responses.pop(0)
-        return HeartbeatResponse(assignments=[], cancel=[], heartbeat_interval_seconds=0.05)
+            return replace(self.responses.pop(0), tasks_limit=self.tasks_limit)
+        return HeartbeatResponse(
+            assignments=[], cancel=[], heartbeat_interval_seconds=0.05, tasks_limit=self.tasks_limit
+        )
 
     async def send_event(self, attempt_id: int, body: dict) -> EventResponse:
         self.events.append((attempt_id, body))

@@ -7,7 +7,15 @@ import pytest
 from xgpu_agent.attempt import AttemptState, InvalidTransition, PathError, Phase, exit_error, plan_paths, to_host
 from xgpu_agent.config import Config, ConfigError
 from xgpu_agent.progress import LogBatcher, ProgressParser
-from xgpu_agent.protocol import MAX_LOG_LINES_PER_EVENT, Assignment, HeartbeatResponse, ProgressSpec, event_payload
+from xgpu_agent.protocol import (
+    MAX_LOG_LINES_PER_EVENT,
+    Assignment,
+    HeartbeatResponse,
+    ProgressSpec,
+    Requirements,
+    SelfResponse,
+    event_payload,
+)
 from xgpu_agent.slots import Slots
 from xgpu_agent.sysinfo import parse_nvidia_smi
 from xgpu_agent.transfer import upload_form_fields
@@ -151,8 +159,25 @@ def test_paths_outside_work_are_rejected(bad):
 # --- slots ---------------------------------------------------------------------------------------
 
 
-def beat(assignments=(), cancel=()):
-    return HeartbeatResponse(assignments=list(assignments), cancel=list(cancel), heartbeat_interval_seconds=1)
+def beat(assignments=(), cancel=(), tasks_limit=None):
+    return HeartbeatResponse(
+        assignments=list(assignments), cancel=list(cancel), heartbeat_interval_seconds=1, tasks_limit=tasks_limit
+    )
+
+
+def test_slots_follow_the_backend_tasks_limit():
+    slots = Slots()
+    assert slots.limit == 1  # until the backend says otherwise
+    decision = slots.on_heartbeat(beat([assignment(1), assignment(2), assignment(3)], tasks_limit=2))
+    assert [a.attempt_id for a in decision.start] == [1, 2]
+    # the owner lowers the limit: running attempts go on, nothing new starts
+    assert slots.on_heartbeat(beat(tasks_limit=1)).start == []
+    assert slots.release(1) == []
+    assert slots.release(2) == [assignment(3)]
+    # and raises it again (PUT /self answer or a heartbeat)
+    slots.on_heartbeat(beat([assignment(4)]))
+    assert [a.attempt_id for a in slots.resize(3)] == [4]
+    assert slots.resize(None) == [] and slots.limit == 3
 
 
 def test_slots_respect_tasks_limit_and_queue_the_rest():
@@ -192,8 +217,22 @@ def test_assignment_parsing():
     assert a.inputs[0].path == "/work/in/scene.blend"
     assert a.outputs.upload.fields["policy"] == "p"
     assert a.progress == ProgressSpec(pattern=r"Fra:(\d+)", kind="frame", frame_start=5, frame_end=8)
+    assert a.requirements == Requirements(gpu=True, min_gpu_memory_mb=0)  # backend default when absent
     gang = Assignment.from_dict({**BLENDER_ASSIGNMENT, "outputs": {}, "progress": None, "inputs": []})
     assert gang.outputs.upload is None and gang.progress is None
+    cpu = assignment(requirements={"gpu": False, "min_gpu_memory_mb": 0})
+    assert cpu.requirements.gpu is False
+
+
+def test_heartbeat_and_self_responses_carry_tasks_limit():
+    data = {"assignments": [BLENDER_ASSIGNMENT], "cancel": [3], "heartbeat_interval_seconds": 2, "tasks_limit": 4}
+    response = HeartbeatResponse.from_dict(data)
+    assert response.tasks_limit == 4 and response.cancel == [3] and response.assignments[0].attempt_id == 7
+    assert HeartbeatResponse.from_dict({}).tasks_limit is None
+    me = SelfResponse.from_dict(
+        {"server_id": 9, "status": "ONLINE", "capabilities": ["x"], "site": "lab", "tasks_limit": 2}
+    )
+    assert me == SelfResponse(server_id=9, capabilities=["x"], site="lab", tasks_limit=2)
 
 
 def test_event_payload_respects_backend_limits():
@@ -227,7 +266,6 @@ def test_config_from_env():
             "XGPU_SITE": "lab",
             "XGPU_LABELS": "rack=a,zone = 1",
             "XGPU_WORK_DIR": "/data/x",
-            "XGPU_TASKS_LIMIT": "3",
             "XGPU_GPUS": "device=0",
             "XGPU_SLOT_CPUS": "2.5",
             "XGPU_SLOT_MEMORY_MB": "8192",
@@ -236,7 +274,7 @@ def test_config_from_env():
     )
     assert config.capabilities == ["blender-render", "test-gang"]
     assert config.labels == {"rack": "a", "zone": "1"}
-    assert config.work_dir == Path("/data/x") and config.tasks_limit == 3 and config.gpus == "device=0"
+    assert config.work_dir == Path("/data/x") and config.gpus == "device=0"
     assert config.slot_cpus == 2.5 and config.slot_memory_mb == 8192
     assert config.docker_extra_args == ("--shm-size", "8g")
     defaults = Config.from_env({"XGPU_BACKEND_URL": "http://b", "XGPU_SERVER_TOKEN": "t"})
@@ -247,7 +285,7 @@ def test_config_from_env():
     for bad in (
         {"XGPU_SERVER_TOKEN": ""},
         {"XGPU_LABELS": "nokey"},
-        {"XGPU_TASKS_LIMIT": "0"},
+        {"XGPU_SLOT_MEMORY_MB": "64"},
         {"XGPU_SLOT_CPUS": "x"},
     ):
         with pytest.raises(ConfigError):

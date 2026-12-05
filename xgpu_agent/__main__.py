@@ -22,8 +22,8 @@ logger = logging.getLogger("xgpu_agent")
 async def _main(config: Config) -> int:
     policy = build_policy(config, sysinfo.host_facts())
     logger.info(
-        "containers: user=%s gpus=%s cpus=%s memory=%sMiB network=%s read-only=%s",
-        policy.user, policy.gpus or "none", policy.cpus, policy.memory_mb, policy.network, policy.read_only,
+        "containers: user=%s gpus=%s network=%s read-only=%s; host %s CPUs / %s MiB split between tasks_limit slots",
+        policy.user, policy.gpus or "none", policy.network, policy.read_only, policy.host_cpus, policy.host_memory_mb,
     )  # fmt: skip
     config.work_dir.mkdir(parents=True, exist_ok=True)
     client = AgentClient(config.backend_url, config.server_token)

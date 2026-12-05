@@ -165,14 +165,22 @@ class BackendApi:
         token = self._ok(self.http.post("/token", data={"username": login, "password": "secret-pw-1"}))
         return {"Authorization": f"Bearer {token['access_token']}"}
 
-    def model(self, user: dict, name: str = "scene") -> dict:
-        return self._ok(
+    def model(self, user: dict, name: str = "scene", content: bytes | None = None) -> dict:
+        """Creates a .blend model; with ``content``, uploads it to the returned presigned PUT URL."""
+        model = self._ok(
             self.http.post("/3d/models", json={"name": name, "extension": "blend", "size": "1"}, headers=user)
         )
+        if content is not None:
+            httpx.put(model["upload_url"], content=content, timeout=60).raise_for_status()
+        return model
 
     def server(self, user: dict, tasks_limit: int, name: str = "test-node") -> dict:
+        """The answer carries the server token; it is the only time the backend shows it."""
         body = {"name": name, "type": "RENDER", "description": "test", "is_shared": False, "tasks_limit": tasks_limit}
         return self._ok(self.http.post("/servers", json=body, headers=user))
+
+    def update_server(self, user: dict, server_id: int, **changes) -> dict:
+        return self._ok(self.http.put(f"/servers/{server_id}", json=changes, headers=user))
 
     def render_job(self, user: dict, model_id: int, **params) -> dict:
         body = {"workload_type": "blender-render", "params": {"model_id": model_id, **params}}
