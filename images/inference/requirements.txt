@@ -1,7 +1,10 @@
-# On top of the base image's PyTorch. transformers' pipelines: text (feature-extraction), speech
-# (Whisper), vision (image-to-text, image-classification).
+# On top of the base image's PyTorch.
+# transformers' pipelines (batch-inference): text (feature-extraction), speech (Whisper), vision
+# (image-to-text, image-classification); diffusers (image-generation): SD, SDXL, Flux.
 transformers==4.46.3
 tokenizers==0.20.3
+diffusers==0.31.0
+accelerate==1.1.1
 sentencepiece==0.2.0
 protobuf==5.28.3
 safetensors==0.4.5

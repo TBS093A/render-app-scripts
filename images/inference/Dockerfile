@@ -1,7 +1,8 @@
-# Python with PyTorch (CUDA) and Hugging Face transformers for the xgpu batch-inference workload:
+# Python with PyTorch (CUDA), Hugging Face transformers and diffusers for the xgpu batch-inference
+# and image-generation workloads:
 # no entrypoint (the backend's command starts with "python"), non-root.
 #
-#   docker build -t xgpu-inference:1 images/inference
+#   docker build -t xgpu-inference:2 images/inference
 #
 # The model and the input files are downloaded by the agent into /work/in, so the container runs
 # without network (HF_HUB_OFFLINE). The root filesystem is read-only on nodes: every cache goes to
@@ -11,7 +12,7 @@
 FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
 
 LABEL org.opencontainers.image.title="xgpu-inference" \
-      org.opencontainers.image.description="PyTorch + transformers for xgpu batch-inference"
+      org.opencontainers.image.description="PyTorch + transformers + diffusers for xgpu batch-inference and image-generation"
 
 # ffmpeg decodes audio for speech recognition
 RUN apt-get update \
