@@ -1,0 +1,182 @@
+"""Attempt execution and the agent loop against fakes (no docker, no backend)."""
+
+import asyncio
+from functools import partial
+
+import pytest
+from fakes import FakeClient, FakeRunner, FakeTransfer, Script, blender_script
+from test_logic import assignment
+
+from xgpu_agent.agent import Agent, AttemptExecution
+from xgpu_agent.attempt import Phase
+from xgpu_agent.config import Config
+from xgpu_agent.protocol import HeartbeatResponse
+
+
+@pytest.fixture
+def config(tmp_path):
+    return Config(backend_url="http://backend", server_token="t", work_dir=tmp_path, log_flush_seconds=0.05)
+
+
+def execute(config, runner, transfer=None, client=None, a=None):
+    client = client or FakeClient()
+    transfer = transfer or FakeTransfer()
+    execution = AttemptExecution(a or assignment(), config=config, client=client, runner=runner, transfer=transfer)
+    return execution, client, transfer
+
+
+def test_successful_render_reports_running_progress_logs_and_uploads(config):
+    runner = FakeRunner(blender_script)
+    execution, client, transfer = execute(config, runner)
+    assert asyncio.run(execution.run()) == Phase.SUCCEEDED
+
+    assert client.statuses(7) == ["RUNNING", "SUCCEEDED"]
+    bodies = [body for _, body in client.events]
+    assert bodies[0] == {"status": "RUNNING"}
+    logged = [line for body in bodies for line in body.get("log_lines", [])]
+    assert logged[0].startswith("Fra:5") and "Saved: frame 8" in logged
+    progress = [body["progress"] for body in bodies[1:-1] if "progress" in body]
+    assert progress[-1] == 1.0 and progress == sorted(progress)
+
+    spec = runner.handles[0].spec
+    assert spec.name == "xgpu-attempt-7" and spec.image == "linuxserver/blender:4.2.3"
+    assert spec.mounts == [(config.work_dir / "attempt-7" / "work", "/work")]
+    assert spec.env["XGPU_ATTEMPT_ID"] == "7"
+    assert spec.gpu is True and spec.slots == 1  # requirements default to a GPU task
+    assert transfer.downloads[0][1].name == "scene.blend"
+    assert [key for _, key, _, _ in transfer.uploads] == [f"1/renders/job-1/frame_000{f}.png" for f in (5, 6, 7, 8)]
+    assert not (config.work_dir / "attempt-7").exists()  # work dir cleaned up
+
+
+def test_cpu_task_asks_for_a_container_without_gpu(config):
+    runner = FakeRunner(blender_script)
+    cpu = assignment(requirements={"gpu": False, "min_gpu_memory_mb": 0})
+    execution, _, _ = execute(config, runner, a=cpu)
+    assert asyncio.run(execution.run()) == Phase.SUCCEEDED
+    assert runner.handles[0].spec.gpu is False
+
+
+def test_progress_is_batched_about_once_per_flush_interval(config):
+    runner = FakeRunner(partial(blender_script, delay=0.02))  # 8 lines, ~0.16 s, flush every 0.05 s
+    execution, client, _ = execute(config, runner)
+    asyncio.run(execution.run())
+    progress_events = [b for _, b in client.events if "status" not in b]
+    assert 2 <= len(progress_events) <= 6  # batched, not one event per line
+
+
+def test_non_zero_exit_reports_failed_with_log_tail_and_uploads_nothing(config):
+    runner = FakeRunner(Script(lines=["Fra:5", "CUDA error: out of memory"], code=1, files={"/work/out/x.png": b""}))
+    execution, client, transfer = execute(config, runner)
+    assert asyncio.run(execution.run()) == Phase.FAILED
+    final = client.events[-1][1]
+    assert final["status"] == "FAILED"
+    assert "exited with code 1" in final["error"] and "CUDA error: out of memory" in final["error"]
+    assert transfer.uploads == []
+
+
+def test_download_failure_fails_the_attempt_without_starting_a_container(config):
+    runner = FakeRunner()
+    execution, client, _ = execute(config, runner, transfer=FakeTransfer(fail_download=True))
+    assert asyncio.run(execution.run()) == Phase.FAILED
+    assert client.statuses(7) == ["RUNNING", "FAILED"]
+    assert "download failed" in client.events[-1][1]["error"]
+    assert runner.handles == []
+
+
+def test_backend_stop_answer_stops_the_container_and_sends_no_final_status(config):
+    runner = FakeRunner(Script(lines=["Fra:5"], hang=True))
+    client = FakeClient(stop_after=2)  # RUNNING accepted, first log batch answered with stop
+    execution, client, _ = execute(config, runner, client=client)
+    assert asyncio.run(asyncio.wait_for(execution.run(), 5)) == Phase.STOPPED
+    assert runner.handles[0].stopped
+    assert client.statuses(7) == ["RUNNING"]
+
+
+def test_stop_while_downloading_aborts_before_the_container(config):
+    runner = FakeRunner()
+    execution, client, _ = execute(config, runner, transfer=FakeTransfer(block=True))
+
+    async def scenario():
+        task = asyncio.create_task(execution.run())
+        await asyncio.sleep(0.05)
+        await execution.stop("cancelled by backend")
+        return await asyncio.wait_for(task, 2)
+
+    assert asyncio.run(scenario()) == Phase.STOPPED
+    assert runner.handles == [] and client.statuses(7) == ["RUNNING"]
+
+
+def test_invalid_input_path_fails_the_attempt(config):
+    bad = assignment(inputs=[{"url": "http://s/x", "path": "/etc/passwd"}])
+    execution, client, _ = execute(config, FakeRunner(), a=bad)
+    assert asyncio.run(execution.run()) == Phase.FAILED
+    assert "outside /work" in client.events[-1][1]["error"]
+
+
+# --- agent loop ----------------------------------------------------------------------------------
+
+
+def make_agent(config, client, runner, transfer=None):
+    return Agent(
+        config,
+        client=client,
+        runner=runner,
+        transfer=transfer or FakeTransfer(),
+        inventory=lambda: {"gpu": [{"name": "RTX", "memory": 24000}], "cpu": {"logical_cores": 8}, "ram": "32GB"},
+        metrics=lambda running: {"running_attempts": running},
+    )
+
+
+def test_agent_registers_runs_assignments_within_tasks_limit_and_cancels(config):
+    client = FakeClient(tasks_limit=2)  # the backend's tasks_limit, given at registration
+    hang = Script(lines=["Fra:5"], hang=True)
+    runner = FakeRunner(lambda spec: hang if spec.name == "xgpu-attempt-3" else blender_script(spec, delay=0.05))
+    agent = make_agent(config, client, runner)
+    client.responses = [HeartbeatResponse([assignment(1), assignment(2), assignment(3)], [], 0.05)]
+
+    async def scenario():
+        stop = asyncio.Event()
+        task = asyncio.create_task(agent.run(stop))
+        # attempts 1 and 2 run (limit 2), 3 waits; then 3 starts and hangs until cancelled
+        while 3 not in agent.executions or agent.executions[3].state.phase != Phase.RUNNING:
+            await asyncio.sleep(0.01)
+        client.responses.append(HeartbeatResponse([], [3], 0.05))
+        while agent.slots.held_ids():
+            await asyncio.sleep(0.01)
+        stop.set()
+        await asyncio.wait_for(task, 2)
+
+    asyncio.run(asyncio.wait_for(scenario(), 10))
+
+    payload = client.self_payloads[0]
+    assert payload["capabilities"] == ["blender-render"] and payload["gpu"][0]["memory"] == 24000
+    assert runner.cleaned
+    assert client.statuses(1) == ["RUNNING", "SUCCEEDED"] and client.statuses(2) == ["RUNNING", "SUCCEEDED"]
+    assert client.statuses(3) == ["RUNNING"]  # stopped by the backend: no final status
+    assert next(h for h in runner.handles if h.spec.name == "xgpu-attempt-3").stopped
+    # every held attempt (also the queued one) was reported in a heartbeat
+    assert any(set(ids) == {1, 2, 3} for ids in client.heartbeats), client.heartbeats
+    # never more than two at once: attempt 3 started only after 1 or 2 finished
+    starts = [h.spec.name for h in runner.handles]
+    assert starts.index("xgpu-attempt-3") == 2
+    # each container is sized for a host shared by two slots
+    assert {h.spec.slots for h in runner.handles} == {2}
+
+
+def test_agent_shutdown_fails_running_attempts(config):
+    client = FakeClient()
+    runner = FakeRunner(Script(lines=["Fra:5"], hang=True))
+    agent = make_agent(config, client, runner)
+    client.responses = [HeartbeatResponse([assignment(1)], [], 0.05)]
+
+    async def scenario():
+        stop = asyncio.Event()
+        task = asyncio.create_task(agent.run(stop))
+        while 1 not in agent.executions or agent.executions[1].state.phase != Phase.RUNNING:
+            await asyncio.sleep(0.01)
+        stop.set()
+        await asyncio.wait_for(task, 2)
+
+    asyncio.run(asyncio.wait_for(scenario(), 10))
+    assert client.statuses(1) == ["RUNNING", "FAILED"]
+    assert client.events[-1][1]["error"].startswith("agent shut down")

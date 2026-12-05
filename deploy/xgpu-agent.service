@@ -1,0 +1,36 @@
+[Unit]
+Description=xgpu node agent (runs render-app jobs in containers)
+Documentation=https://github.com/TBS093A/render-app-scripts
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=exec
+User=xgpu-agent
+Group=xgpu-agent
+# docker group: the agent starts attempt containers through the docker CLI
+SupplementaryGroups=docker
+EnvironmentFile=/etc/xgpu-agent/agent.env
+Environment=XGPU_WORK_DIR=/var/lib/xgpu-agent
+ExecStart=/opt/xgpu-agent/bin/xgpu-agent
+Restart=always
+RestartSec=5
+# SIGTERM stops running containers and reports them FAILED, so the backend retries them at once
+KillSignal=SIGTERM
+TimeoutStopSec=90
+
+StateDirectory=xgpu-agent
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,8 +1,220 @@
 # Render Scripts
 
+## xgpu node agent (`xgpu_agent/`)
+
+The agent turns a machine with an NVIDIA GPU into a worker of the render-app backend (xgpu platform,
+`application_v2`). It replaces `server_worker.py`, which talked to endpoints that no longer exist.
+
+How it works:
+
+1. On start it sends `PUT /agent/v1/self` with the GPUs (NVML, or `nvidia-smi` as a fallback; memory in
+   MiB, the scheduler filters on it), CPU and RAM (psutil), and `capabilities`, `site`, `labels` from the
+   configuration.
+2. It sends `POST /agent/v1/heartbeat` every `heartbeat_interval_seconds` (from the backend's answer)
+   with the attempts it holds and live metrics. Work is pulled, so the node can sit behind NAT and needs
+   no open ports.
+3. For each assignment it reports `RUNNING`, downloads `inputs` (presigned GET) into the attempt's
+   directory, runs `<image> <command>` in a sandboxed container (see [Container sandbox](#container-sandbox))
+   with that directory mounted at `/work`, sends log lines and progress (computed from
+   `progress.pattern`) about once per second, uploads every file from `outputs.local_dir` through the
+   presigned POST (key = `prefix` + file path), and finishes with `SUCCEEDED` or `FAILED` (exit code
+   plus the last log lines).
+4. When the heartbeat lists an attempt in `cancel`, or an event answer says `stop: true`, it stops the
+   container and reports nothing more (the backend already ended the attempt).
+5. At most `tasks_limit` attempts run at the same time. The limit is the server's setting in the
+   backend: the agent reads it from the `PUT /self` answer and from every heartbeat, so a change by the
+   owner (`PUT /servers/{id}`) applies without a restart (lowering it never stops running attempts).
+   Extra assignments wait in a local queue and their leases are still renewed.
+6. On SIGTERM/SIGINT it stops running containers and reports them `FAILED` ("agent shut down"), so the
+   backend retries them right away instead of waiting for the lease to expire. On start it removes
+   containers left behind by a previous run (label `xgpu.agent=1`).
+
+### Requirements
+
+- Linux with systemd, Python 3.11+, Docker Engine
+- For GPU work: the NVIDIA driver and the NVIDIA Container Toolkit (below). Without a GPU the node
+  still runs CPU jobs (`device=CPU`); the agent then starts containers without `--gpus`.
+
+### NVIDIA Container Toolkit
+
+Docker needs the toolkit to give containers a GPU (`docker run --gpus ...`). With the driver installed
+(`nvidia-smi` works), on Debian/Ubuntu:
+
+```bash
+curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+```
+
+```bash
+curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+```
+
+```bash
+sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit
+```
+
+```bash
+sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
+```
+
+Check it (Fedora/RHEL and others: see NVIDIA's "Installing the NVIDIA Container Toolkit" guide):
+
+```bash
+docker run --rm --gpus all ubuntu:24.04 nvidia-smi
+```
+
+The Blender image asks for the `compute,utility,graphics` driver capabilities: CUDA, `nvidia-smi` and
+OptiX (`libnvoptix`), so `device=OPTIX` and `device=CUDA` both work.
+
+### Installation (systemd service)
+
+Register the node in the backend (as its owner) and keep the `token` from the answer:
+
+```bash
+curl -s -X POST "$BACKEND/servers" -H "Authorization: Bearer $USER_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name": "rtx-01", "type": "RENDER", "description": "workstation", "is_shared": false, "tasks_limit": 1}'
+```
+
+Then, from a checkout of this repository:
+
+```bash
+sudo deploy/install.sh --backend https://api.example.com --token "$SERVER_TOKEN"
+```
+
+The script creates the `xgpu-agent` system user (member of the `docker` group), installs the agent
+into a virtualenv in `/opt/xgpu-agent`, writes the settings to `/etc/xgpu-agent/agent.env` (readable
+by root and the service only), installs [`deploy/xgpu-agent.service`](deploy/xgpu-agent.service) and
+starts it. Running it again upgrades the agent and keeps the settings. Other settings go into the env
+file, followed by `sudo systemctl restart xgpu-agent`. Logs: `journalctl -u xgpu-agent -f`.
+
+Membership of the `docker` group is equivalent to root on that machine; the service is otherwise
+locked down (`ProtectSystem=strict`, `NoNewPrivileges`, its only writable directory is
+`/var/lib/xgpu-agent`).
+
+To run it by hand instead (development):
+
+```bash
+set -a; . ./.env; set +a; .venv/bin/xgpu-agent
+```
+
+### Blender image
+
+[`images/blender/Dockerfile`](images/blender/Dockerfile) packages the official Blender 4.2 LTS Linux
+build (download.blender.org, SHA-256 checked) for headless rendering: `blender` in `PATH`, no
+entrypoint, user `blender` (uid 10001), `HOME=/tmp`, no GUI. The backend runs it through
+`XGPU_BLENDER_IMAGE`.
+
+```bash
+docker build -t xgpu-blender:4.2.23 images/blender
+```
+
+Push it to a registry the nodes can pull from, and set `XGPU_BLENDER_IMAGE` in the backend to that
+name. Another 4.2.x needs `--build-arg BLENDER_VERSION=... --build-arg BLENDER_SHA256=...` (the sums are
+in `https://download.blender.org/release/Blender4.2/blender-<version>.sha256`).
+
+### ffmpeg image
+
+[`images/ffmpeg/Dockerfile`](images/ffmpeg/Dockerfile) is Ubuntu 24.04's ffmpeg 6.1 (libx264, libx265,
+NVENC through the host driver) for the `video-encode` workload: no entrypoint, user `ffmpeg`
+(uid 10001), driver capabilities `video,utility`. The backend runs it through `XGPU_FFMPEG_IMAGE`.
+
+```bash
+docker build -t xgpu-ffmpeg:6.1 images/ffmpeg
+```
+
+Nodes that should encode videos list it in `XGPU_CAPABILITIES` (`blender-render,video-encode`).
+
+### Container sandbox
+
+Attempts run untrusted workloads, so each container gets the same sandbox, built in one place
+(`xgpu_agent/container.py`):
+
+- `--network none`: the agent moves inputs and outputs, the container needs no network
+- `--read-only` root filesystem; writable are only `/work` (the attempt directory) and a tmpfs `/tmp`
+- a non-root user, `--cap-drop ALL`, `--security-opt no-new-privileges`
+- `--cpus` and `--memory` per slot: the host's CPUs and RAM (minus 1 CPU and 1 GiB for the system)
+  divided by the backend's `tasks_limit` when the container starts, and `--pids-limit`
+- `--gpus` only when the task needs a GPU (`requirements.gpu` of the assignment) and the node has GPU
+  access (`XGPU_GPUS=auto`: an NVIDIA GPU is present); a GPU task on a node without GPU access fails
+  at once with a clear error instead of rendering on the wrong device
+
+The container user is the agent's own user when the agent is not root (the service runs as
+`xgpu-agent`), so the attempt files stay readable and removable by the agent. A root agent runs
+containers as 10001:10001 (the image user) and hands the attempt directory over to it first.
+
+### Configuration (environment variables)
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `XGPU_BACKEND_URL` | required | Backend base URL, e.g. `https://api.example.com` |
+| `XGPU_SERVER_TOKEN` | required | Server token returned by `POST /servers` |
+| `XGPU_CAPABILITIES` | `blender-render` | Comma-separated workload types this node runs (`blender-render`, `video-encode`) |
+| `XGPU_SITE` | backend keeps its value (`default`) | Site name; gangs (multi-node jobs) are placed on one site |
+| `XGPU_LABELS` | none | `key=value,key=value` labels for the scheduler |
+| `XGPU_WORK_DIR` | `/var/lib/xgpu-agent` | Per-attempt directories (`attempt-<id>/work` is mounted at `/work`) |
+| `XGPU_GPUS` | `auto` | `auto` (all GPUs if the host has any, else none), `none`, `all` or a `--gpus` value like `"device=0"` |
+| `XGPU_CONTAINER_USER` | `auto` | `uid[:gid]` of the containers; `auto`: the agent's user, or 10001 when the agent is root |
+| `XGPU_CONTAINER_NETWORK` | `none` | Docker network of the containers; change only for workloads that need one |
+| `XGPU_SLOT_CPUS` | host CPUs / slots | `--cpus` per container |
+| `XGPU_SLOT_MEMORY_MB` | host RAM / slots | `--memory` per container, MiB (no extra swap) |
+| `XGPU_PIDS_LIMIT` | `4096` | `--pids-limit` per container |
+| `XGPU_DOCKER_BIN` | `docker` | Docker CLI to use |
+| `XGPU_DOCKER_EXTRA_ARGS` | none | Extra `docker run` arguments, e.g. `--shm-size 8g` |
+| `XGPU_LOG_FLUSH_SECONDS` | `1.0` | How often log lines and progress are sent |
+| `XGPU_KEEP_WORK_DIRS` | `false` | Keep attempt directories after they finish (debugging) |
+| `XGPU_LOG_LEVEL` | `INFO` | Agent log level |
+
+### Code layout
+
+| Module | Role |
+| --- | --- |
+| `protocol.py` | The whole wire protocol (messages, limits, HTTP client); the spec to port to Go or Rust |
+| `progress.py` | Pure: log line → progress, batching of log lines into events |
+| `attempt.py` | Pure: attempt state machine, container/host path mapping |
+| `slots.py` | Pure: the backend's `tasks_limit`, local queue, heartbeat `cancel` handling |
+| `container.py` | Pure: container sandbox and limits (`RunPolicy`), the only place that builds `docker run` |
+| `config.py` | Parsing of the `XGPU_*` variables |
+| `runner.py` | I/O: containers through the docker CLI |
+| `transfer.py` | I/O: presigned GET / POST |
+| `workspace.py` | I/O: attempt directories (create, hand over to the container user, list outputs, remove) |
+| `sysinfo.py` | I/O: GPU / CPU / RAM inventory, host facts and metrics |
+| `agent.py` | Orchestration: heartbeat loop, execution of one attempt |
+| `__main__.py` | Composition root: config → policy → adapters → agent |
+
+### Tests
+
+```bash
+python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev,nvml]"
+```
+
+Three levels, each slower and more real:
+
+| Level | Command | What runs |
+| --- | --- | --- |
+| unit | `.venv/bin/pytest -m "not integration and not e2e"` | logic, the agent against fakes; no docker, no backend |
+| integration | `XGPU_IT_BACKEND_PYTHON=... .venv/bin/pytest -m integration` | backend (subprocess) + PostgreSQL in docker, real agent loop, fake containers and storage; the docker runner and sandbox on `busybox` |
+| e2e | `.venv/bin/pytest -m e2e` | backend image + PostgreSQL + MinIO in docker, the `xgpu-agent` CLI with real docker and the Blender and ffmpeg images, a generated `.blend` rendered on the CPU, then encoded to MP4 with x264; checks the frames and the video in MinIO and the `ThreeDRender` record |
+
+`pytest` alone runs unit and integration (integration skips without `XGPU_IT_BACKEND_PYTHON`); e2e
+runs only with `-m e2e` and needs the Blender image built first. The integration level needs a Python
+3.11 environment with the backend's requirements:
+
+```bash
+python3.11 -m venv /tmp/xgpu-backend-venv && /tmp/xgpu-backend-venv/bin/pip install -r ../render-app-backend--platform-core/application_v2/requirements.txt
+```
+
+The backend is taken from `XGPU_IT_BACKEND_REPO` (default: `../render-app-backend--platform-core`) at
+the committed `XGPU_IT_BACKEND_REF` (default: `feat/platform-core`), so work in progress in that
+checkout does not break the suite; `XGPU_IT_BACKEND_REF=worktree` tests its files as they are.
+
+MinIO no longer publishes Docker images, so the tests use Chainguard's build (`chainguard/minio`,
+pinned by digest, the same as the backend's Helm chart). The e2e test uploads the `.blend` the way a
+client does: `POST /3d/models`, then `PUT` to the returned `upload_url`.
+
+## Legacy render scripts (Jenkins)
+
 This is repo for store **Render Scripts** used by **Jenkins** for decentralize render process on nodes (like straight forward invokeing on **Windows** / **Linux** machine) / containers (inside **K8S** pods)
 
-## Configuration
+### Configuration
 
 Before start anything from this repo, you must install blender or use it as container in for e.g. **Jenkins**:
 
@@ -43,7 +255,7 @@ spec:
 }
 ```
 
-## Usage
+### Usage
 
 For first, just display help doc with this command:
 
