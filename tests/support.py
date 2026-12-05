@@ -182,9 +182,12 @@ class BackendApi:
     def update_server(self, user: dict, server_id: int, **changes) -> dict:
         return self._ok(self.http.put(f"/servers/{server_id}", json=changes, headers=user))
 
-    def render_job(self, user: dict, model_id: int, **params) -> dict:
-        body = {"workload_type": "blender-render", "params": {"model_id": model_id, **params}}
+    def submit(self, user: dict, workload_type: str, **params) -> dict:
+        body = {"workload_type": workload_type, "params": params}
         return self._ok(self.http.post("/jobs", json=body, headers=user), 201)
+
+    def render_job(self, user: dict, model_id: int, **params) -> dict:
+        return self.submit(user, "blender-render", model_id=model_id, **params)
 
     def job(self, user: dict, job_id: str) -> dict:
         return self._ok(self.http.get(f"/jobs/{job_id}", headers=user))

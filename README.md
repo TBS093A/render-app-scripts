@@ -111,6 +111,18 @@ Push it to a registry the nodes can pull from, and set `XGPU_BLENDER_IMAGE` in t
 name. Another 4.2.x needs `--build-arg BLENDER_VERSION=... --build-arg BLENDER_SHA256=...` (the sums are
 in `https://download.blender.org/release/Blender4.2/blender-<version>.sha256`).
 
+### ffmpeg image
+
+[`images/ffmpeg/Dockerfile`](images/ffmpeg/Dockerfile) is Ubuntu 24.04's ffmpeg 6.1 (libx264, libx265,
+NVENC through the host driver) for the `video-encode` workload: no entrypoint, user `ffmpeg`
+(uid 10001), driver capabilities `video,utility`. The backend runs it through `XGPU_FFMPEG_IMAGE`.
+
+```bash
+docker build -t xgpu-ffmpeg:6.1 images/ffmpeg
+```
+
+Nodes that should encode videos list it in `XGPU_CAPABILITIES` (`blender-render,video-encode`).
+
 ### Container sandbox
 
 Attempts run untrusted workloads, so each container gets the same sandbox, built in one place
@@ -135,7 +147,7 @@ containers as 10001:10001 (the image user) and hands the attempt directory over 
 | --- | --- | --- |
 | `XGPU_BACKEND_URL` | required | Backend base URL, e.g. `https://api.example.com` |
 | `XGPU_SERVER_TOKEN` | required | Server token returned by `POST /servers` |
-| `XGPU_CAPABILITIES` | `blender-render` | Comma-separated workload types this node runs |
+| `XGPU_CAPABILITIES` | `blender-render` | Comma-separated workload types this node runs (`blender-render`, `video-encode`) |
 | `XGPU_SITE` | backend keeps its value (`default`) | Site name; gangs (multi-node jobs) are placed on one site |
 | `XGPU_LABELS` | none | `key=value,key=value` labels for the scheduler |
 | `XGPU_WORK_DIR` | `/var/lib/xgpu-agent` | Per-attempt directories (`attempt-<id>/work` is mounted at `/work`) |
@@ -180,7 +192,7 @@ Three levels, each slower and more real:
 | --- | --- | --- |
 | unit | `.venv/bin/pytest -m "not integration and not e2e"` | logic, the agent against fakes; no docker, no backend |
 | integration | `XGPU_IT_BACKEND_PYTHON=... .venv/bin/pytest -m integration` | backend (subprocess) + PostgreSQL in docker, real agent loop, fake containers and storage; the docker runner and sandbox on `busybox` |
-| e2e | `.venv/bin/pytest -m e2e` | backend image + PostgreSQL + MinIO in docker, the `xgpu-agent` CLI with real docker and the Blender image, a generated `.blend` rendered on the CPU; checks the frames in MinIO and the `ThreeDRender` record |
+| e2e | `.venv/bin/pytest -m e2e` | backend image + PostgreSQL + MinIO in docker, the `xgpu-agent` CLI with real docker and the Blender and ffmpeg images, a generated `.blend` rendered on the CPU, then encoded to MP4 with x264; checks the frames and the video in MinIO and the `ThreeDRender` record |
 
 `pytest` alone runs unit and integration (integration skips without `XGPU_IT_BACKEND_PYTHON`); e2e
 runs only with `-m e2e` and needs the Blender image built first. The integration level needs a Python

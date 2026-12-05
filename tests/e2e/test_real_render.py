@@ -1,11 +1,12 @@
-"""A real render, end to end, with nothing faked:
+"""A real render and its video, end to end, with nothing faked:
 
     PostgreSQL + MinIO + backend image (feat/platform-core, XGPU_STORAGE_BACKEND=minio) in docker,
-    the agent CLI (`python -m xgpu_agent`) with the real docker runner and the headless Blender image,
-    a generated .blend, Cycles on the CPU (works on hosts without NVIDIA).
+    the agent CLI (`python -m xgpu_agent`) with the real docker runner, the headless Blender and the
+    ffmpeg images, a generated .blend, Cycles and x264 on the CPU (works on hosts without NVIDIA).
 
-Checks: job SUCCEEDED, every frame in MinIO under the job's prefix, a ThreeDRender record.
-Run with `pytest -m e2e` after `docker build -t xgpu-blender:4.2.23 images/blender`.
+Checks: render job SUCCEEDED, every frame in MinIO under the job's prefix, a ThreeDRender record;
+then a video-encode job of that render puts an MP4 into the render's video/ folder.
+Run with `pytest -m e2e` after building images/blender and images/ffmpeg (see README).
 """
 
 from __future__ import annotations
@@ -35,17 +36,20 @@ from support import (
 pytestmark = pytest.mark.e2e
 
 BLENDER_IMAGE = os.getenv("XGPU_E2E_BLENDER_IMAGE", "xgpu-blender:4.2.23")
+FFMPEG_IMAGE = os.getenv("XGPU_E2E_FFMPEG_IMAGE", "xgpu-ffmpeg:6.1")
 BACKEND_IMAGE = "xgpu-backend:e2e"
 SCENE_SCRIPT = Path(__file__).with_name("make_scene.py")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED"}
 
 
 @pytest.fixture(scope="module")
 def stack(tmp_path_factory):
     require_docker()
     source = backend_source(tmp_path_factory.mktemp("backend-src"))
-    if docker("image", "inspect", BLENDER_IMAGE, check=False).returncode != 0:
-        pytest.skip(f"{BLENDER_IMAGE} is missing: docker build -t {BLENDER_IMAGE} images/blender")
+    for image, folder in ((BLENDER_IMAGE, "blender"), (FFMPEG_IMAGE, "ffmpeg")):
+        if docker("image", "inspect", image, check=False).returncode != 0:
+            pytest.skip(f"{image} is missing: docker build -t {image} images/{folder}")
     docker("build", "-q", "-t", BACKEND_IMAGE, str(source))
     with postgres() as database_url, minio() as s3:
         port = free_port()
@@ -58,6 +62,7 @@ def stack(tmp_path_factory):
             MINIO_ADMIN_SECRET_KEY=s3.secret_key,
             XGPU_STORAGE_BUCKET=s3.bucket,
             XGPU_BLENDER_IMAGE=BLENDER_IMAGE,
+            XGPU_FFMPEG_IMAGE=FFMPEG_IMAGE,
         )
         env_args = [arg for key, value in env.items() for arg in ("-e", f"{key}={value}")]
         command = ["uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(port)]
@@ -88,7 +93,7 @@ def start_agent(url: str, token: str, work_dir: Path, log_path: Path) -> subproc
         **os.environ,
         "XGPU_BACKEND_URL": url,
         "XGPU_SERVER_TOKEN": token,
-        "XGPU_CAPABILITIES": "blender-render",
+        "XGPU_CAPABILITIES": "blender-render,video-encode",
         "XGPU_SITE": "e2e",
         "XGPU_WORK_DIR": str(work_dir),
         "XGPU_LOG_FLUSH_SECONDS": "0.5",
@@ -97,7 +102,17 @@ def start_agent(url: str, token: str, work_dir: Path, log_path: Path) -> subproc
         return subprocess.Popen([sys.executable, "-m", "xgpu_agent"], env=env, stdout=log, stderr=subprocess.STDOUT)
 
 
-def test_blender_job_renders_on_cpu_into_minio(stack, scene, tmp_path):
+def wait_for_job(api: BackendApi, user: dict, job: dict, agent_log: Path) -> dict:
+    wait_until(
+        lambda: api.job(user, job["id"])["status"] in TERMINAL,
+        timeout=300,
+        what=f"{job['workload_type']} job did not finish",
+        details=lambda: f"{api.job(user, job['id'])}\n--- agent ---\n{agent_log.read_text()[-4000:]}",
+    )
+    return api.job(user, job["id"])
+
+
+def test_blender_render_then_video_on_cpu_into_minio(stack, scene, tmp_path):
     url, s3, backend_container = stack
     api = BackendApi(url)
     user = api.user()
@@ -114,12 +129,12 @@ def test_blender_job_renders_on_cpu_into_minio(stack, scene, tmp_path):
     agent_log = tmp_path / "agent.log"
     agent = start_agent(url, server["token"], tmp_path / "work", agent_log)
     try:
-        wait_until(
-            lambda: api.job(user, job["id"])["status"] in {"SUCCEEDED", "FAILED", "CANCELLED"},
-            timeout=300,
-            what="job did not finish",
-            details=lambda: f"{api.job(user, job['id'])}\n--- agent ---\n{agent_log.read_text()[-4000:]}",
-        )
+        done = wait_for_job(api, user, job, agent_log)
+        video_job = None
+        if done["status"] == "SUCCEEDED":
+            render_id = done["result"]["render_id"]
+            video_job = api.submit(user, "video-encode", render_id=render_id, device="CPU", fps=12, quality=28)
+            video_done = wait_for_job(api, user, video_job, agent_log)
     finally:
         agent.send_signal(signal.SIGTERM)
         try:
@@ -127,7 +142,6 @@ def test_blender_job_renders_on_cpu_into_minio(stack, scene, tmp_path):
         except subprocess.TimeoutExpired:
             agent.kill()
 
-    done = api.job(user, job["id"])
     details = f"{done}\n--- agent ---\n{agent_log.read_text()[-4000:]}\n--- backend ---\n{logs(backend_container)}"
     assert done["status"] == "SUCCEEDED", details
     assert done["progress"] == 1.0
@@ -135,17 +149,26 @@ def test_blender_job_renders_on_cpu_into_minio(stack, scene, tmp_path):
     prefix = f"{job['user_id']}/renders/{job['id']}/"
     client = s3.client()
     objects = sorted(o.object_name for o in client.list_objects(s3.bucket, prefix=prefix, recursive=True))
-    assert objects == [f"{prefix}frame_{frame:04d}.png" for frame in range(1, 5)], details
-    for name in objects:
+    frames = [f"{prefix}frame_{frame:04d}.png" for frame in range(1, 5)]
+    assert objects == [*frames, f"{prefix}video/video.mp4"], details
+    for name in frames:
         assert client.get_object(s3.bucket, name).read(8) == PNG_SIGNATURE
 
     render = api.get(user, f"/3d/renders/{done['result']['render_id']}")
     assert render["job_id"] == job["id"] and render["path"] == prefix and render["name"] == "e2e-cube"
 
+    # the video of the render: one MP4 in the render's video/ folder, next to the frames
+    assert video_done["status"] == "SUCCEEDED", f"{video_done}\n{details}"
+    video_key = f"{prefix}video/video.mp4"
+    assert video_done["result"] == {"render_id": render["id"], "video": video_key, "frames": 4}
+    head = client.get_object(s3.bucket, video_key).read(12)
+    assert head[4:8] == b"ftyp", head  # ISO base media (MP4) header
+
     log = agent_log.read_text()
     assert "tasks_limit=2" in log  # slots come from the server in the backend
     started = [line for line in log.splitlines() if "starting container:" in line]
-    assert len(started) == 2
+    assert len(started) == 3  # two render chunks, one encode
+    assert sum(FFMPEG_IMAGE in line for line in started) == 1
     assert all("--network none" in line and "--read-only" in line for line in started)  # sandboxed
     assert not any("--gpus" in line for line in started)  # device=CPU: requirements.gpu is false
     assert agent.returncode == 0
