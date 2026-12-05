@@ -123,6 +123,20 @@ docker build -t xgpu-ffmpeg:6.1 images/ffmpeg
 
 Nodes that should encode videos list it in `XGPU_CAPABILITIES` (`blender-render,video-encode`).
 
+### Inference image
+
+[`images/inference/Dockerfile`](images/inference/Dockerfile) is PyTorch 2.5 (CUDA 12.4) with
+Hugging Face `transformers` and ffmpeg (audio decoding) for the `batch-inference` workload. It has
+no entrypoint and runs as user `inference` (uid 10001). Every cache lives under `/tmp`, because the
+sandbox's root filesystem is read-only, and the hub runs offline: the agent downloads the model
+and the files into `/work/in`. The backend runs it through `XGPU_INFERENCE_IMAGE`.
+
+```bash
+docker build -t xgpu-inference:1 images/inference
+```
+
+Nodes list it in `XGPU_CAPABILITIES` (`...,batch-inference`). A job with `device` `CPU` needs no GPU.
+
 ### Container sandbox
 
 Attempts run untrusted workloads, so each container gets the same sandbox, built in one place
