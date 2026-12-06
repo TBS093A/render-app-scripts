@@ -238,6 +238,20 @@ def test_a_gang_runs_on_the_gang_network_with_a_bigger_shm(config):
     assert asyncio.run(execution.run()) == Phase.SUCCEEDED
     spec = runner.handles[0].spec
     assert (spec.network, spec.shm_size) == ("host", "1g")
+    assert "NCCL_SOCKET_IFNAME" not in spec.env  # not configured
+
+
+def test_a_gang_binds_nccl_and_gloo_to_the_named_overlay_nic(config):
+    runner = FakeRunner()
+    gang_config = replace(config, address="10.8.0.1", nccl_socket_ifname="wg0")
+    execution, _, _ = execute(gang_config, runner, a=assignment(network=GANG))
+    assert asyncio.run(execution.run()) == Phase.SUCCEEDED
+    env = runner.handles[0].spec.env
+    assert (env["NCCL_SOCKET_IFNAME"], env["GLOO_SOCKET_IFNAME"]) == ("wg0", "wg0")
+    single = FakeRunner()
+    plain, _, _ = execute(gang_config, single)
+    asyncio.run(plain.run())
+    assert "NCCL_SOCKET_IFNAME" not in single.handles[0].spec.env  # a single-node attempt is left alone
 
 
 def test_a_gang_on_a_node_without_an_address_fails_before_starting(config):

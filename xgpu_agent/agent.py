@@ -162,6 +162,7 @@ class AttemptExecution:
             "XGPU_JOB_ID": a.job_id,
             "XGPU_RANK": str(a.rank),
             "XGPU_GROUP_SIZE": str(a.group_size),
+            **self._gang_env(),
         }
         spec = ContainerSpec(
             name=f"xgpu-attempt-{a.attempt_id}",
@@ -214,6 +215,13 @@ class AttemptExecution:
         if not self.config.address:
             raise RuntimeError("a multi-node gang needs the node's site address (XGPU_ADDRESS)")
         return {"network": self.config.gang_network, "shm_size": self.config.gang_shm_size}
+
+    def _gang_env(self) -> dict[str, str]:
+        """NCCL and gloo bind to the overlay NIC when the operator names it (the host has several)."""
+        ifname = self.config.nccl_socket_ifname
+        if self.assignment.network is None or not ifname:
+            return {}
+        return {"NCCL_SOCKET_IFNAME": ifname, "GLOO_SOCKET_IFNAME": ifname}
 
     async def _sync(self) -> None:
         """Uploads new or changed files of ``outputs.sync_dirs`` while the container runs (e.g.

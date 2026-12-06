@@ -87,6 +87,7 @@ class Config:
     # multi-node gangs (assignment network mode "site"): their container network and /dev/shm (NCCL)
     gang_network: str = "host"
     gang_shm_size: str = "1g"
+    nccl_socket_ifname: str | None = None  # NIC of the site overlay for NCCL/gloo (e.g. wg0)
     sync_seconds: float = 60.0  # how often outputs.sync_dirs are uploaded while a container runs
     sync_settle_seconds: float = 5.0  # a synced file is left alone this long after its last change
 
@@ -119,6 +120,7 @@ class Config:
             docker_extra_args=tuple(shlex.split(env.get("XGPU_DOCKER_EXTRA_ARGS", ""))),
             gang_network=env.get("XGPU_GANG_NETWORK", "").strip() or "host",
             gang_shm_size=env.get("XGPU_GANG_SHM_SIZE", "").strip() or "1g",
+            nccl_socket_ifname=env.get("XGPU_NCCL_SOCKET_IFNAME", "").strip() or None,
             sync_seconds=_number(env, "XGPU_SYNC_SECONDS", float, 60.0, minimum=1.0),
             sync_settle_seconds=_number(env, "XGPU_SYNC_SETTLE_SECONDS", float, 5.0, minimum=0.0),
         )

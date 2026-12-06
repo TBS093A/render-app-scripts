@@ -168,6 +168,7 @@ containers as 10001:10001 (the image user) and hands the attempt directory over 
 | `XGPU_ADDRESS` | none | This node's address on the site overlay (e.g. its WireGuard IP); without it the node never joins a multi-node gang |
 | `XGPU_GANG_NETWORK` | `host` | Docker network of multi-node gang containers (`pytorch-ddp`): the ranks reach each other over it |
 | `XGPU_GANG_SHM_SIZE` | `1g` | `--shm-size` of gang containers (NCCL between the GPUs of one rank) |
+| `XGPU_NCCL_SOCKET_IFNAME` | none | NIC of the site overlay (e.g. `wg0`): set as `NCCL_SOCKET_IFNAME` and `GLOO_SOCKET_IFNAME` in gang containers |
 | `XGPU_SYNC_SECONDS` | `60` | How often `outputs.sync_dirs` (training checkpoints) are uploaded while a container runs |
 | `XGPU_SYNC_SETTLE_SECONDS` | `5` | A file is synced only this long after its last change (write checkpoints to a temporary name, then rename) |
 | `XGPU_WORK_DIR` | `/var/lib/xgpu-agent` | Per-attempt directories (`attempt-<id>/work` is mounted at `/work`) |
