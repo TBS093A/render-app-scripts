@@ -88,6 +88,10 @@ class Config:
     gang_network: str = "host"
     gang_shm_size: str = "1g"
     nccl_socket_ifname: str | None = None  # NIC of the site overlay for NCCL/gloo (e.g. wg0)
+    # assignment network mode "internet" (ci-runner): refused unless the operator allows it
+    allow_internet: bool = False
+    internet_network: str = "bridge"
+    internet_user: str = "1001:1001"  # uid of ghcr.io/actions/actions-runner (owns /home/runner)
     sync_seconds: float = 60.0  # how often outputs.sync_dirs are uploaded while a container runs
     sync_settle_seconds: float = 5.0  # a synced file is left alone this long after its last change
 
@@ -121,6 +125,9 @@ class Config:
             gang_network=env.get("XGPU_GANG_NETWORK", "").strip() or "host",
             gang_shm_size=env.get("XGPU_GANG_SHM_SIZE", "").strip() or "1g",
             nccl_socket_ifname=env.get("XGPU_NCCL_SOCKET_IFNAME", "").strip() or None,
+            allow_internet=_bool(env.get("XGPU_ALLOW_INTERNET"), False),
+            internet_network=env.get("XGPU_INTERNET_NETWORK", "").strip() or "bridge",
+            internet_user=env.get("XGPU_INTERNET_USER", "").strip() or "1001:1001",
             sync_seconds=_number(env, "XGPU_SYNC_SECONDS", float, 60.0, minimum=1.0),
             sync_settle_seconds=_number(env, "XGPU_SYNC_SETTLE_SECONDS", float, 5.0, minimum=0.0),
         )

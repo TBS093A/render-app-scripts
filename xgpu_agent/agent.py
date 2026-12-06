@@ -15,7 +15,7 @@ import httpx
 from xgpu_agent import sysinfo, workspace
 from xgpu_agent.attempt import AttemptState, Phase, exit_error, plan_paths
 from xgpu_agent.config import Config
-from xgpu_agent.container import ContainerSpec
+from xgpu_agent.container import ContainerSpec, parse_user
 from xgpu_agent.progress import LogBatcher, ProgressParser
 from xgpu_agent.protocol import (
     AgentClient,
@@ -210,16 +210,30 @@ class AttemptExecution:
         network = self.assignment.network
         if network is None:
             return {}
+        if network.mode == "internet":
+            return self._internet()
         if network.mode != "site":
             raise RuntimeError(f"unknown network mode {network.mode!r}")
         if not self.config.address:
             raise RuntimeError("a multi-node gang needs the node's site address (XGPU_ADDRESS)")
         return {"network": self.config.gang_network, "shm_size": self.config.gang_shm_size}
 
+    def _internet(self) -> dict[str, Any]:
+        """An attempt with outbound internet (ci-runner: GitHub and package downloads), only on nodes
+        whose operator allows it. Such images write to their own home, so the root stays writable and
+        the container runs as their user (never root)."""
+        if not self.config.allow_internet:
+            raise RuntimeError("this node does not allow attempts with internet access (XGPU_ALLOW_INTERNET)")
+        user = parse_user(self.config.internet_user)
+        if user[0] == 0:
+            raise RuntimeError("XGPU_INTERNET_USER must not be root")
+        return {"network": self.config.internet_network, "read_only": False, "user": user}
+
     def _gang_env(self) -> dict[str, str]:
         """NCCL and gloo bind to the overlay NIC when the operator names it (the host has several)."""
         ifname = self.config.nccl_socket_ifname
-        if self.assignment.network is None or not ifname:
+        network = self.assignment.network
+        if network is None or network.mode != "site" or not ifname:
             return {}
         return {"NCCL_SOCKET_IFNAME": ifname, "GLOO_SOCKET_IFNAME": ifname}
 

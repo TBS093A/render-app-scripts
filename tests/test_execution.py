@@ -278,3 +278,33 @@ def test_checkpoints_are_uploaded_while_running_and_not_again_at_the_end(config)
     assert sorted(keys) == sorted(
         ["1/datasets/job-1/checkpoints/step_1.pt", "1/datasets/job-1/model.pt", "1/datasets/job-1/notes.txt"]
     )  # each once: the synced checkpoint is not sent again
+
+
+# --- internet attempts (ci-runner) -------------------------------------------------------------
+
+INTERNET = {"mode": "internet"}
+
+
+def test_an_internet_attempt_runs_on_the_internet_network_as_its_image_user(config):
+    runner = FakeRunner()
+    allowed = replace(config, allow_internet=True, nccl_socket_ifname="wg0")
+    execution, _, _ = execute(allowed, runner, a=assignment(network=INTERNET))
+    assert asyncio.run(execution.run()) == Phase.SUCCEEDED
+    spec = runner.handles[0].spec
+    assert (spec.network, spec.read_only, spec.user) == ("bridge", False, (1001, 1001))
+    assert "NCCL_SOCKET_IFNAME" not in spec.env  # not a gang
+
+
+def test_an_internet_attempt_fails_before_starting_unless_the_node_allows_it(config):
+    runner = FakeRunner()
+    execution, client, _ = execute(config, runner, a=assignment(network=INTERNET))
+    assert asyncio.run(execution.run()) == Phase.FAILED
+    assert runner.handles == [] and "XGPU_ALLOW_INTERNET" in client.events[-1][1]["error"]
+
+
+def test_an_internet_attempt_never_runs_as_root(config):
+    runner = FakeRunner()
+    root = replace(config, allow_internet=True, internet_user="0:0")
+    execution, client, _ = execute(root, runner, a=assignment(network=INTERNET))
+    assert asyncio.run(execution.run()) == Phase.FAILED
+    assert runner.handles == [] and "root" in client.events[-1][1]["error"]
