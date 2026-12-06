@@ -87,6 +87,9 @@ class AttemptExecution:
         self._handle: ContainerHandle | None = None
         self._log: TextIO | None = None  # full container output, next to (not inside) the container's mount
         self._stop = asyncio.Event()
+        self._output_dir: Path | None = None
+        self._uploaded: dict[str, workspace.Stamp] = {}  # outputs already uploaded (synced while running)
+        self._synced_at = clock()
 
     @property
     def attempt_id(self) -> int:
@@ -147,6 +150,7 @@ class AttemptExecution:
             self.state.stop("backend refused RUNNING")
             raise _Stopped
 
+        self._output_dir = paths.output_dir
         workspace.prepare(paths)
         for url, dest in paths.inputs:
             await self._unless_stopped(self.transfer.download(url, dest))
@@ -167,6 +171,7 @@ class AttemptExecution:
             mounts=paths.mounts,
             gpu=a.requirements.gpu,
             slots=self.slots,
+            **self._network(),
         )
         self._raise_if_stopped()
         self._log = paths.log.open("w", encoding="utf-8")
@@ -186,13 +191,48 @@ class AttemptExecution:
 
         self.state.to(Phase.UPLOADING)
         if paths.output_dir is not None:
-            files = workspace.output_files(paths.output_dir)
+            # what a sync already uploaded unchanged is not sent again
+            files = [
+                (path, name)
+                for path, name in workspace.output_files(paths.output_dir)
+                if self._uploaded.get(name) != workspace.stamp(path)
+            ]
             if files and a.outputs.upload is None:
                 raise RuntimeError("container produced outputs but the assignment has no upload target")
             for path, name in files:
                 await self._unless_stopped(self.transfer.upload(a.outputs.upload, a.outputs.prefix + name, path))
             logger.info("attempt %s: uploaded %d files", a.attempt_id, len(files))
         self.state.to(Phase.SUCCEEDED)
+
+    def _network(self) -> dict[str, Any]:
+        """Container network of the attempt: the sandbox's, or the gang network for a multi-node gang."""
+        network = self.assignment.network
+        if network is None:
+            return {}
+        if network.mode != "site":
+            raise RuntimeError(f"unknown network mode {network.mode!r}")
+        if not self.config.address:
+            raise RuntimeError("a multi-node gang needs the node's site address (XGPU_ADDRESS)")
+        return {"network": self.config.gang_network, "shm_size": self.config.gang_shm_size}
+
+    async def _sync(self) -> None:
+        """Uploads new or changed files of ``outputs.sync_dirs`` while the container runs (e.g.
+        checkpoints, so a restarted gang resumes from them). Failures are retried at the next sync."""
+        self._synced_at = self.clock()
+        a = self.assignment
+        if not a.outputs.sync_dirs or self._output_dir is None or a.outputs.upload is None:
+            return
+        settled = time.time_ns() - int(self.config.sync_settle_seconds * 1e9)
+        files = workspace.settled_files(self._output_dir, a.outputs.sync_dirs, self._uploaded, older_than_ns=settled)
+        for path, name, current in files:
+            try:
+                await self.transfer.upload(a.outputs.upload, a.outputs.prefix + name, path)
+            except (OSError, RuntimeError) as exc:
+                logger.warning("attempt %s: sync of %s failed (%s), retrying later", self.attempt_id, name, exc)
+                return
+            self._uploaded[name] = current
+        if files:
+            logger.info("attempt %s: synced %d files", self.attempt_id, len(files))
 
     async def _follow(self, handle: ContainerHandle) -> int:
         async def read() -> None:
@@ -208,6 +248,8 @@ class AttemptExecution:
         try:
             while not reader.done():
                 await asyncio.wait({reader}, timeout=self.config.log_flush_seconds)
+                if self.clock() - self._synced_at >= self.config.sync_seconds:
+                    await self._sync()
                 if self.batcher.due(self.clock()):
                     await self._flush()
             reader.result()
@@ -317,6 +359,7 @@ class Agent:
             capabilities=self.config.capabilities,
             site=self.config.site,
             labels=self.config.labels or None,
+            address=self.config.address,
         )
         result = await self.client.update_self(payload)
         for assignment in self.slots.resize(result.tasks_limit):

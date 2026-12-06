@@ -37,6 +37,8 @@ class ContainerSpec:
     mounts: list[tuple[Path, str]] = field(default_factory=list)  # (host path, container path), read-write
     gpu: bool = False  # the task needs a GPU (assignment requirements)
     slots: int = 1  # attempt containers sharing the host (the server's tasks_limit)
+    network: str | None = None  # instead of the policy's (a multi-node gang: the host network)
+    shm_size: str | None = None  # /dev/shm size (NCCL between the GPUs of a gang rank)
 
 
 @dataclass(frozen=True)
@@ -148,7 +150,8 @@ def docker_run_args(spec: ContainerSpec, policy: RunPolicy, *, docker: str = "do
     resources = policy.resources(slots=spec.slots, gpu=spec.gpu)
     args = [docker, "run", "--rm", "--name", spec.name, "--label", f"{AGENT_LABEL}=1"]
     # sandbox
-    args += ["--network", policy.network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+    network = spec.network or policy.network
+    args += ["--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
     if policy.user is not None:
         args += ["--user", value_of(policy.user)]
     if policy.read_only:
@@ -158,6 +161,8 @@ def docker_run_args(spec: ContainerSpec, policy: RunPolicy, *, docker: str = "do
     # resources
     args += ["--cpus", f"{resources.cpus:g}"]
     args += ["--memory", f"{resources.memory_mb}m", "--memory-swap", f"{resources.memory_mb}m"]
+    if spec.shm_size:
+        args += ["--shm-size", spec.shm_size]
     if policy.pids_limit:
         args += ["--pids-limit", str(policy.pids_limit)]
     if resources.gpus:

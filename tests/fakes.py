@@ -21,6 +21,7 @@ class Script:
     delay: float = 0.0
     files: dict[str, bytes] = field(default_factory=dict)  # container path -> content
     hang: bool = False  # keep running after the lines until stopped
+    early_files: dict[str, bytes] = field(default_factory=dict)  # written before the first line
 
 
 class FakeHandle:
@@ -39,6 +40,7 @@ class FakeHandle:
         raise AssertionError(f"{container_path} is not mounted")
 
     async def lines(self) -> AsyncIterator[str]:
+        self._write(self.script.early_files)
         try:
             for line in self.script.lines:
                 if self._stop.is_set():
@@ -53,15 +55,18 @@ class FakeHandle:
             if self.script.hang and not self._stop.is_set():
                 await self._stop.wait()
             if not self._stop.is_set():
-                for path, content in self.script.files.items():
-                    target = self.host(path)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(content)
+                self._write(self.script.files)
                 self._code = self.script.code
             else:
                 self._code = 137
         finally:
             self._done.set()
+
+    def _write(self, files: dict[str, bytes]) -> None:
+        for path, content in files.items():
+            target = self.host(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
 
     async def wait(self) -> int:
         await self._done.wait()

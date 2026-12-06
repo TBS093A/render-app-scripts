@@ -113,3 +113,12 @@ def test_cpu_task_gets_no_gpus_flag_even_on_a_gpu_node():
         assert "--gpus" not in docker_run_args(spec, build_policy(CONFIG, host))
     args = docker_run_args(spec, build_policy(CONFIG, CPU_HOST))
     assert args[args.index("--user") + 1] == "10001:10001"
+
+
+def test_a_spec_can_take_the_gang_network_and_a_shm_size():
+    policy = RunPolicy(host_cpus=8, host_memory_mb=16_384, gpus="all")
+    spec = ContainerSpec(name="a", image="img", command=["torchrun"], gpu=True, network="host", shm_size="1g")
+    args = docker_run_args(spec, policy)
+    assert args[args.index("--network") + 1] == "host" and args[args.index("--shm-size") + 1] == "1g"
+    plain = docker_run_args(ContainerSpec(name="b", image="img", command=["x"]), policy)
+    assert plain[plain.index("--network") + 1] == "none" and "--shm-size" not in plain
