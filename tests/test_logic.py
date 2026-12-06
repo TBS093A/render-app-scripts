@@ -270,6 +270,8 @@ def test_config_from_env():
             "XGPU_SLOT_CPUS": "2.5",
             "XGPU_SLOT_MEMORY_MB": "8192",
             "XGPU_DOCKER_EXTRA_ARGS": "--shm-size 8g",
+            "XGPU_ADDRESS": "10.8.0.3",
+            "XGPU_SYNC_SECONDS": "30",
         }
     )
     assert config.capabilities == ["blender-render", "test-gang"]
@@ -277,16 +279,30 @@ def test_config_from_env():
     assert config.work_dir == Path("/data/x") and config.gpus == "device=0"
     assert config.slot_cpus == 2.5 and config.slot_memory_mb == 8192
     assert config.docker_extra_args == ("--shm-size", "8g")
+    assert config.address == "10.8.0.3" and config.sync_seconds == 30.0
     defaults = Config.from_env({"XGPU_BACKEND_URL": "http://b", "XGPU_SERVER_TOKEN": "t"})
     assert defaults.capabilities == ["blender-render"] and defaults.site is None
     assert (defaults.gpus, defaults.container_user, defaults.container_network) == ("auto", "auto", "none")
     assert defaults.slot_cpus is None and defaults.slot_memory_mb is None
+    assert defaults.address is None and (defaults.gang_network, defaults.gang_shm_size) == ("host", "1g")
     base = {"XGPU_BACKEND_URL": "http://b", "XGPU_SERVER_TOKEN": "t"}
     for bad in (
         {"XGPU_SERVER_TOKEN": ""},
         {"XGPU_LABELS": "nokey"},
         {"XGPU_SLOT_MEMORY_MB": "64"},
         {"XGPU_SLOT_CPUS": "x"},
+        {"XGPU_ADDRESS": "10.0.0.1; rm -rf /"},
     ):
         with pytest.raises(ConfigError):
             Config.from_env({**base, **bad})
+
+
+def test_gang_network_sync_dirs_and_address_travel_in_the_protocol():
+    from xgpu_agent.protocol import NetworkSpec, self_payload
+
+    outputs = {"local_dir": "/work/out", "sync_dirs": ["ckpt"]}
+    gang = assignment(network={"mode": "site", "ports": [29512]}, outputs=outputs)
+    assert gang.network == NetworkSpec(mode="site", ports=(29512,)) and gang.outputs.sync_dirs == ("ckpt",)
+    assert assignment().network is None and assignment().outputs.sync_dirs == ()
+    payload = self_payload(gpu=None, cpu=None, ram=None, capabilities=[], site="lab", labels=None, address="10.8.0.2")
+    assert payload["address"] == "10.8.0.2"

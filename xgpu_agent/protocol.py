@@ -61,6 +61,8 @@ class Outputs:
     local_dir: str | None = None  # container path whose files are uploaded after success
     prefix: str = ""  # object key prefix; key = prefix + file path relative to local_dir
     upload: UploadTarget | None = None
+    # sub-directories of local_dir uploaded while the container runs (e.g. training checkpoints)
+    sync_dirs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,21 @@ class Requirements:
         return cls(gpu=bool(data.get("gpu", True)), min_gpu_memory_mb=int(data.get("min_gpu_memory_mb") or 0))
 
 
+@dataclass(frozen=True)
+class NetworkSpec:
+    """Network of a multi-node gang (e.g. pytorch-ddp): ``mode`` "site" means the ranks reach each
+    other over the site overlay, so the container runs on the agent's gang network (the host's)."""
+
+    mode: str
+    ports: tuple[int, ...] = ()
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> NetworkSpec | None:
+        if not data or not data.get("mode"):
+            return None
+        return cls(mode=str(data["mode"]), ports=tuple(int(p) for p in data.get("ports") or ()))
+
+
 def _tasks_limit(data: dict[str, Any]) -> int | None:
     value = data.get("tasks_limit")
     return max(1, int(value)) if value is not None else None
@@ -113,6 +130,7 @@ class Assignment:
     outputs: Outputs = field(default_factory=Outputs)
     progress: ProgressSpec | None = None
     log_upload: str | None = None  # presigned PUT for the full container log
+    network: NetworkSpec | None = None  # None: the sandbox without network
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Assignment:
@@ -136,6 +154,7 @@ class Assignment:
             outputs=Outputs(
                 local_dir=outputs.get("local_dir"),
                 prefix=str(outputs.get("prefix") or ""),
+                sync_dirs=tuple(str(d) for d in outputs.get("sync_dirs") or ()),
                 upload=UploadTarget(url=str(upload["url"]), fields=dict(upload.get("fields") or {}))
                 if upload
                 else None,
@@ -149,6 +168,7 @@ class Assignment:
             if progress and progress.get("pattern")
             else None,
             log_upload=str(log_upload) if log_upload else None,
+            network=NetworkSpec.from_dict(data.get("network")),
         )
 
 
@@ -205,9 +225,18 @@ def self_payload(
     capabilities: list[str],
     site: str | None,
     labels: dict[str, str] | None,
+    address: str | None = None,
 ) -> dict[str, Any]:
     """Body of PUT /self. GPU entries need ``memory`` in MiB: the scheduler filters on it."""
-    return {"gpu": gpu, "cpu": cpu, "ram": ram, "capabilities": capabilities, "site": site, "labels": labels}
+    return {
+        "gpu": gpu,
+        "cpu": cpu,
+        "ram": ram,
+        "capabilities": capabilities,
+        "site": site,
+        "labels": labels,
+        "address": address,
+    }
 
 
 def heartbeat_payload(running_attempt_ids: list[int], metrics: dict[str, Any] | None) -> dict[str, Any]:

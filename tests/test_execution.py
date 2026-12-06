@@ -1,6 +1,7 @@
 """Attempt execution and the agent loop against fakes (no docker, no backend)."""
 
 import asyncio
+from dataclasses import replace
 from functools import partial
 
 import pytest
@@ -217,3 +218,49 @@ def test_agent_shutdown_fails_running_attempts(config):
     asyncio.run(asyncio.wait_for(scenario(), 10))
     assert client.statuses(1) == ["RUNNING", "FAILED"]
     assert client.events[-1][1]["error"].startswith("agent shut down")
+
+
+# --- multi-node gangs (pytorch-ddp): network and checkpoint sync ---------------------------------
+
+GANG = {"mode": "site", "ports": [29_512]}
+TRAINING_OUTPUTS = {
+    "local_dir": "/work/out",
+    "prefix": "1/datasets/job-1/",
+    "upload": {"url": "http://minio/xgpu", "fields": {}},
+    "sync_dirs": ["checkpoints"],
+}
+
+
+def test_a_gang_runs_on_the_gang_network_with_a_bigger_shm(config):
+    runner = FakeRunner()
+    gang_config = replace(config, address="10.8.0.1")
+    execution, _, _ = execute(gang_config, runner, a=assignment(network=GANG))
+    assert asyncio.run(execution.run()) == Phase.SUCCEEDED
+    spec = runner.handles[0].spec
+    assert (spec.network, spec.shm_size) == ("host", "1g")
+
+
+def test_a_gang_on_a_node_without_an_address_fails_before_starting(config):
+    runner = FakeRunner()
+    execution, client, _ = execute(config, runner, a=assignment(network=GANG))
+    assert asyncio.run(execution.run()) == Phase.FAILED
+    assert runner.handles == [] and "XGPU_ADDRESS" in client.events[-1][1]["error"]
+
+
+def test_checkpoints_are_uploaded_while_running_and_not_again_at_the_end(config):
+    syncing = replace(config, sync_seconds=0.05, sync_settle_seconds=0.0)
+    runner = FakeRunner(
+        Script(
+            lines=["step 1", "step 2", "step 3", "step 4"],
+            delay=0.05,
+            early_files={"/work/out/checkpoints/step_1.pt": b"state", "/work/out/notes.txt": b"later"},
+            files={"/work/out/model.pt": b"weights"},
+        )
+    )
+    execution, _, transfer = execute(syncing, runner, a=assignment(outputs=TRAINING_OUTPUTS))
+    assert asyncio.run(execution.run()) == Phase.SUCCEEDED
+    keys = [key for _, key, _, _ in transfer.uploads]
+    assert keys[0] == "1/datasets/job-1/checkpoints/step_1.pt"  # before the container ended
+    assert sorted(keys) == sorted(
+        ["1/datasets/job-1/checkpoints/step_1.pt", "1/datasets/job-1/model.pt", "1/datasets/job-1/notes.txt"]
+    )  # each once: the synced checkpoint is not sent again

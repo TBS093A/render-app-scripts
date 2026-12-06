@@ -165,6 +165,11 @@ containers as 10001:10001 (the image user) and hands the attempt directory over 
 | `XGPU_CAPABILITIES` | `blender-render` | Comma-separated workload types this node runs (`blender-render`, `video-encode`) |
 | `XGPU_SITE` | backend keeps its value (`default`) | Site name; gangs (multi-node jobs) are placed on one site |
 | `XGPU_LABELS` | none | `key=value,key=value` labels for the scheduler |
+| `XGPU_ADDRESS` | none | This node's address on the site overlay (e.g. its WireGuard IP); without it the node never joins a multi-node gang |
+| `XGPU_GANG_NETWORK` | `host` | Docker network of multi-node gang containers (`pytorch-ddp`): the ranks reach each other over it |
+| `XGPU_GANG_SHM_SIZE` | `1g` | `--shm-size` of gang containers (NCCL between the GPUs of one rank) |
+| `XGPU_SYNC_SECONDS` | `60` | How often `outputs.sync_dirs` (training checkpoints) are uploaded while a container runs |
+| `XGPU_SYNC_SETTLE_SECONDS` | `5` | A file is synced only this long after its last change (write checkpoints to a temporary name, then rename) |
 | `XGPU_WORK_DIR` | `/var/lib/xgpu-agent` | Per-attempt directories (`attempt-<id>/work` is mounted at `/work`) |
 | `XGPU_GPUS` | `auto` | `auto` (all GPUs if the host has any, else none), `none`, `all` or a `--gpus` value like `"device=0"` |
 | `XGPU_CONTAINER_USER` | `auto` | `uid[:gid]` of the containers; `auto`: the agent's user, or 10001 when the agent is root |
@@ -177,6 +182,19 @@ containers as 10001:10001 (the image user) and hands the attempt directory over 
 | `XGPU_LOG_FLUSH_SECONDS` | `1.0` | How often log lines and progress are sent |
 | `XGPU_KEEP_WORK_DIRS` | `false` | Keep attempt directories after they finish (debugging) |
 | `XGPU_LOG_LEVEL` | `INFO` | Agent log level |
+
+### Multi-node gangs (pytorch-ddp)
+
+A gang is one job whose ranks start together on several nodes of one site. Every rank must reach
+rank 0 directly, which the sandbox without network cannot do. So the operator connects the nodes
+of a site with an overlay (WireGuard or headscale), and each agent announces its overlay IP with
+`XGPU_ADDRESS`. Only nodes with an address are placed in a gang. Their containers run on
+`XGPU_GANG_NETWORK` (the host network) with a bigger `/dev/shm`. Single-node attempts keep the
+sandbox.
+
+While a gang trains, rank 0's agent uploads new checkpoint files every `XGPU_SYNC_SECONDS`.
+When a node is lost, the backend restarts the whole gang, and the new attempts download those
+checkpoints into `XGPU_RESUME_DIR`.
 
 ### Code layout
 
