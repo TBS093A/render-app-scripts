@@ -95,8 +95,9 @@ class Requirements:
 
 @dataclass(frozen=True)
 class NetworkSpec:
-    """Network of a multi-node gang (e.g. pytorch-ddp): ``mode`` "site" means the ranks reach each
-    other over the site overlay, so the container runs on the agent's gang network (the host's)."""
+    """Network of an attempt that leaves the sandbox. ``mode`` "site": a multi-node gang (e.g.
+    pytorch-ddp) whose ranks reach each other over the site overlay, so the container runs on the
+    agent's gang network (the host's). "internet": outbound access (ci-runner), if the node allows it."""
 
     mode: str
     ports: tuple[int, ...] = ()

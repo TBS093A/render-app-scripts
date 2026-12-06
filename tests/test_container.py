@@ -122,3 +122,13 @@ def test_a_spec_can_take_the_gang_network_and_a_shm_size():
     assert args[args.index("--network") + 1] == "host" and args[args.index("--shm-size") + 1] == "1g"
     plain = docker_run_args(ContainerSpec(name="b", image="img", command=["x"]), policy)
     assert plain[plain.index("--network") + 1] == "none" and "--shm-size" not in plain
+
+
+def test_a_spec_can_take_a_writable_root_and_its_own_user():
+    policy = RunPolicy(host_cpus=8, host_memory_mb=16_384)
+    spec = ContainerSpec(name="a", image="runner", command=["run.sh"], network="bridge", read_only=False, user=(1001, 1001))
+    args = docker_run_args(spec, policy)
+    assert "--read-only" not in args and args[args.index("--user") + 1] == "1001:1001"
+    assert "--cap-drop" in args and args[args.index("--network") + 1] == "bridge"
+    plain = docker_run_args(ContainerSpec(name="b", image="img", command=["x"]), policy)
+    assert "--read-only" in plain and plain[plain.index("--user") + 1] == "10001:10001"

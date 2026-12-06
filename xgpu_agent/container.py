@@ -39,6 +39,8 @@ class ContainerSpec:
     slots: int = 1  # attempt containers sharing the host (the server's tasks_limit)
     network: str | None = None  # instead of the policy's (a multi-node gang: the host network)
     shm_size: str | None = None  # /dev/shm size (NCCL between the GPUs of a gang rank)
+    read_only: bool | None = None  # instead of the policy's (an internet attempt: a writable root)
+    user: tuple[int, int] | None = None  # instead of the policy's (an internet attempt: its image's user)
 
 
 @dataclass(frozen=True)
@@ -152,9 +154,10 @@ def docker_run_args(spec: ContainerSpec, policy: RunPolicy, *, docker: str = "do
     # sandbox
     network = spec.network or policy.network
     args += ["--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
-    if policy.user is not None:
-        args += ["--user", value_of(policy.user)]
-    if policy.read_only:
+    user = spec.user or policy.user
+    if user is not None:
+        args += ["--user", value_of(user)]
+    if policy.read_only if spec.read_only is None else spec.read_only:
         args.append("--read-only")
     for path in policy.tmpfs:
         args += ["--tmpfs", path]

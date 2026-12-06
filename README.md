@@ -169,6 +169,9 @@ containers as 10001:10001 (the image user) and hands the attempt directory over 
 | `XGPU_GANG_NETWORK` | `host` | Docker network of multi-node gang containers (`pytorch-ddp`): the ranks reach each other over it |
 | `XGPU_GANG_SHM_SIZE` | `1g` | `--shm-size` of gang containers (NCCL between the GPUs of one rank) |
 | `XGPU_NCCL_SOCKET_IFNAME` | none | NIC of the site overlay (e.g. `wg0`): set as `NCCL_SOCKET_IFNAME` and `GLOO_SOCKET_IFNAME` in gang containers |
+| `XGPU_ALLOW_INTERNET` | `false` | Take attempts with network mode `internet` (the `ci-runner` workload); refused otherwise |
+| `XGPU_INTERNET_NETWORK` | `bridge` | Docker network of internet attempts |
+| `XGPU_INTERNET_USER` | `1001:1001` | uid:gid of internet attempts (the actions-runner user, never root) |
 | `XGPU_SYNC_SECONDS` | `60` | How often `outputs.sync_dirs` (training checkpoints) are uploaded while a container runs |
 | `XGPU_SYNC_SETTLE_SECONDS` | `5` | A file is synced only this long after its last change (write checkpoints to a temporary name, then rename) |
 | `XGPU_WORK_DIR` | `/var/lib/xgpu-agent` | Per-attempt directories (`attempt-<id>/work` is mounted at `/work`) |
@@ -197,6 +200,19 @@ While a gang trains, rank 0's agent uploads new checkpoint files every `XGPU_SYN
 When a node is lost, the backend restarts the whole gang, and the new attempts download those
 checkpoints into `XGPU_RESUME_DIR`.
 
+
+### GitHub Actions runners (ci-runner)
+
+The `ci-runner` workload runs a GitHub Actions just-in-time runner for one workflow job. It needs
+GitHub and package downloads, and the runner writes to its own home directory. So its attempts
+(network mode `internet`) run on `XGPU_INTERNET_NETWORK`, with a writable root and as
+`XGPU_INTERNET_USER`. All capabilities are still dropped and `no-new-privileges` still applies, so
+`sudo` and Docker-in-Docker steps do not work.
+
+A node takes these attempts only when its operator opts in with both `XGPU_CAPABILITIES=...,ci-runner`
+and `XGPU_ALLOW_INTERNET=true`. Without the second one, the agent fails the attempt before it starts.
+The workflow job's code then runs on the node with internet access, so allow it only on nodes
+that run your own repositories' jobs.
 ### Code layout
 
 | Module | Role |
