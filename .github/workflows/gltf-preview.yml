@@ -1,0 +1,66 @@
+# The gltf-preview renderer (images/gltf-preview): rustfmt, clippy, unit tests plus a real render on
+# Mesa lavapipe (CPU Vulkan, so no GPU runner is needed), then the image built and run on the
+# test scene the way the xgpu agent runs it: no network, read-only input, uid 10001.
+name: gltf-preview
+
+on:
+  pull_request:
+    branches: [develop]
+    paths: ["images/gltf-preview/**", ".github/workflows/gltf-preview.yml"]
+  push:
+    branches-ignore: [master]
+    paths: ["images/gltf-preview/**", ".github/workflows/gltf-preview.yml"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: images/gltf-preview
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Vulkan loader and lavapipe
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvulkan1 mesa-vulkan-drivers
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            images/gltf-preview/target
+          key: gltf-preview-${{ hashFiles('images/gltf-preview/Cargo.lock') }}
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: tests (the render test must find the lavapipe adapter)
+        run: cargo test --locked
+        env:
+          REQUIRE_ADAPTER: "1"
+          WGPU_BACKEND: vulkan
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: docker build
+        run: docker build -t xgpu-gltf-preview:ci .
+      - name: render the test scene in the sandbox
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" && chmod 777 "$RUNNER_TEMP/out"
+          docker run --rm --network none --read-only --tmpfs /tmp --user 10001:10001 \
+            -v "$PWD/tests/fixtures:/work/in:ro" -v "$RUNNER_TEMP/out:/work/out" \
+            xgpu-gltf-preview:ci \
+            gltf-preview --input /work/in/scene.gltf --output-dir /work/out --views 3 --width 320 --height 240 \
+            | tee "$RUNNER_TEMP/log.txt"
+          grep -q '^view 3/3$' "$RUNNER_TEMP/log.txt"
+          for v in 1 2 3; do
+            head -c 8 "$RUNNER_TEMP/out/view_000$v.png" | od -An -tx1 | grep -q '89 50 4e 47 0d 0a 1a 0a'
+          done
+          ls -la "$RUNNER_TEMP/out"

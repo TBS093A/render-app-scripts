@@ -127,6 +127,30 @@ docker build -t xgpu-ffmpeg:6.1 images/ffmpeg
 
 Nodes that should encode videos list it in `XGPU_CAPABILITIES` (`blender-render,video-encode`).
 
+### glTF preview image (Rust, wgpu)
+
+[`images/gltf-preview`](images/gltf-preview) is a small Rust renderer on wgpu (Vulkan) for the
+`gltf-preview` workload: turntable thumbnails and product shots of `.glb` / `.gltf` models,
+next to Blender. It loads the default scene, uses the base colour and texture of each material
+with studio lighting and 4x MSAA, and frames the bounding box at one distance for all views.
+It writes `view_0001.png` … (view 1 faces +Z, the camera orbits the up axis) and prints
+`view N/M`, which the agent turns into progress. With `--gpus` it renders on the NVIDIA Vulkan
+driver (`NVIDIA_DRIVER_CAPABILITIES=graphics,utility`); without a GPU it falls back to Mesa
+lavapipe on the CPU, about a second for a small model. User `preview` (uid 10001), no entrypoint.
+The backend runs it through `XGPU_GLTF_PREVIEW_IMAGE`.
+
+```bash
+docker build -t xgpu-gltf-preview:0.1.0 images/gltf-preview
+docker run --rm -v "$PWD/images/gltf-preview/tests/fixtures:/work/in:ro" -v /tmp/out:/work/out \
+  xgpu-gltf-preview:0.1.0 gltf-preview --input /work/in/scene.gltf --output-dir /work/out --views 8
+```
+
+Options: `--views`, `--width`, `--height`, `--background` (`#rrggbb` or `transparent`),
+`--elevation` and `--fov` in degrees. Nodes list it in `XGPU_CAPABILITIES`
+(`...,gltf-preview`); CPU-only nodes can take it too. Tests: `cargo test` in
+`images/gltf-preview` (the render test runs when a Vulkan driver, e.g. `mesa-vulkan-drivers`, is
+installed; CI sets `REQUIRE_ADAPTER=1` so it cannot be skipped there).
+
 ### Inference image
 
 [`images/inference/Dockerfile`](images/inference/Dockerfile) is PyTorch 2.5 (CUDA 12.4) with
