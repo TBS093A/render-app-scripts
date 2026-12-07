@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,8 +58,16 @@ func TestRunsAContainerWithAMountAndStreamsLines(t *testing.T) {
 		"echo png > /work/out/frame_0001.png; exit 3"
 	lines, code := run(t, d, sandbox.Spec{Name: name(), Image: image, Command: []string{"sh", "-c", script},
 		Mounts: []sandbox.Mount{{Host: work, Container: "/work"}}})
-	if code != 3 || !slices.Equal(lines[len(lines)-4:], []string{"Fra:1", "Fra:2", "Fra:3", "hello"}) {
-		t.Fatalf("%d %q", code, lines) // docker may print a swap-limit warning first
+	// stdout keeps its order, but docker interleaves stdout and stderr freely (and may print a
+	// swap-limit warning first): the frames in order on stdout, the file's content from stderr.
+	var frames []string
+	for _, line := range lines {
+		if strings.HasPrefix(line, "Fra:") {
+			frames = append(frames, line)
+		}
+	}
+	if code != 3 || !slices.Equal(frames, []string{"Fra:1", "Fra:2", "Fra:3"}) || !slices.Contains(lines, "hello") {
+		t.Fatalf("%d %q", code, lines)
 	}
 	if data, _ := os.ReadFile(filepath.Join(work, "out", "frame_0001.png")); string(data) != "png\n" {
 		t.Fatalf("%q", data)
