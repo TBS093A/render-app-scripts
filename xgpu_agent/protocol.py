@@ -109,6 +109,21 @@ class NetworkSpec:
         return cls(mode=str(data["mode"]), ports=tuple(int(p) for p in data.get("ports") or ()))
 
 
+@dataclass(frozen=True)
+class RelaySpec:
+    """An inference endpoint replica: the agent writes each claimed request into ``requests`` as
+    <id>.json and sends back the <id>.json answers the container writes into ``responses``."""
+
+    requests: str
+    responses: str
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> RelaySpec | None:
+        if not data or not data.get("requests") or not data.get("responses"):
+            return None
+        return cls(requests=str(data["requests"]), responses=str(data["responses"]))
+
+
 def _tasks_limit(data: dict[str, Any]) -> int | None:
     value = data.get("tasks_limit")
     return max(1, int(value)) if value is not None else None
@@ -132,6 +147,7 @@ class Assignment:
     progress: ProgressSpec | None = None
     log_upload: str | None = None  # presigned PUT for the full container log
     network: NetworkSpec | None = None  # None: the sandbox without network
+    relay: RelaySpec | None = None  # None: not an endpoint replica
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Assignment:
@@ -170,6 +186,7 @@ class Assignment:
             else None,
             log_upload=str(log_upload) if log_upload else None,
             network=NetworkSpec.from_dict(data.get("network")),
+            relay=RelaySpec.from_dict(data.get("relay")),
         )
 
 
@@ -216,6 +233,16 @@ class EventResponse:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> EventResponse:
         return cls(accepted=bool(data.get("accepted")), stop=bool(data.get("stop")), status=data.get("status"))
+
+
+@dataclass(frozen=True)
+class ClaimResponse:
+    requests: list[dict[str, Any]]  # [{"id", "input"}]
+    stop: bool  # the attempt ended: no more requests come
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ClaimResponse:
+        return cls(requests=list(data.get("requests") or []), stop=bool(data.get("stop")))
 
 
 def self_payload(
@@ -314,3 +341,12 @@ class AgentClient:
                 return EventResponse(accepted=False, stop=True, status=None)
             raise
         return EventResponse.from_dict(data)
+
+    async def claim_requests(self, attempt_id: int, limit: int, wait_seconds: float) -> ClaimResponse:
+        """Long poll for the requests of an endpoint replica (answers within ``wait_seconds``)."""
+        body = {"limit": limit, "wait_seconds": wait_seconds}
+        return ClaimResponse.from_dict(await self._call("POST", f"/attempts/{attempt_id}/requests", body))
+
+    async def send_answers(self, attempt_id: int, answers: list[dict[str, Any]]) -> list[str]:
+        data = await self._call("POST", f"/attempts/{attempt_id}/responses", {"answers": answers})
+        return list(data.get("accepted") or [])

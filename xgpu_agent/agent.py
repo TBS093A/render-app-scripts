@@ -13,10 +13,11 @@ from typing import Any, TextIO
 import httpx
 
 from xgpu_agent import sysinfo, workspace
-from xgpu_agent.attempt import AttemptState, Phase, exit_error, plan_paths
+from xgpu_agent.attempt import AttemptState, Phase, exit_error, plan_paths, to_host
 from xgpu_agent.config import Config
 from xgpu_agent.container import ContainerSpec, parse_user
 from xgpu_agent.progress import LogBatcher, ProgressParser
+from xgpu_agent.relay import Relay
 from xgpu_agent.protocol import (
     AgentClient,
     Assignment,
@@ -88,6 +89,7 @@ class AttemptExecution:
         self._log: TextIO | None = None  # full container output, next to (not inside) the container's mount
         self._stop = asyncio.Event()
         self._output_dir: Path | None = None
+        self._relay: Relay | None = None  # an inference endpoint replica: its requests and answers
         self._uploaded: dict[str, workspace.Stamp] = {}  # outputs already uploaded (synced while running)
         self._synced_at = clock()
 
@@ -152,6 +154,9 @@ class AttemptExecution:
 
         self._output_dir = paths.output_dir
         workspace.prepare(paths)
+        if a.relay is not None:
+            self._relay = Relay(self.client, a.attempt_id, to_host(a.relay.requests, paths.work), to_host(a.relay.responses, paths.work))
+            self._relay.prepare()
         for url, dest in paths.inputs:
             await self._unless_stopped(self.transfer.download(url, dest))
         workspace.hand_over(paths, self.runner.container_user)
@@ -267,17 +272,21 @@ class AttemptExecution:
                     self.batcher.set_progress(progress)
 
         reader = asyncio.create_task(read())
+        relay = asyncio.create_task(self._relay.run()) if self._relay is not None else None
         try:
             while not reader.done():
                 await asyncio.wait({reader}, timeout=self.config.log_flush_seconds)
+                if relay is not None and relay.done() and relay.exception() is not None:
+                    raise relay.exception()  # e.g. the server token was revoked
                 if self.clock() - self._synced_at >= self.config.sync_seconds:
                     await self._sync()
                 if self.batcher.due(self.clock()):
                     await self._flush()
             reader.result()
         finally:
-            if not reader.done():
-                reader.cancel()
+            for task in (reader, relay):
+                if task is not None and not task.done():
+                    task.cancel()
         return await handle.wait()
 
     async def _flush(self, final: bool = False) -> None:
