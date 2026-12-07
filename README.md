@@ -213,6 +213,18 @@ A node takes these attempts only when its operator opts in with both `XGPU_CAPAB
 and `XGPU_ALLOW_INTERNET=true`. Without the second one, the agent fails the attempt before it starts.
 The workflow job's code then runs on the node with internet access, so allow it only on nodes
 that run your own repositories' jobs.
+
+### Inference endpoint replicas (relay)
+
+A replica of an inference endpoint (workload `inference-server`) is one long-running attempt
+whose assignment carries `relay: {"requests", "responses"}`. The container keeps the sandbox
+without network, and the agent moves the traffic. While the container runs, the agent:
+- long-polls the endpoint's requests (`POST /agent/v1/attempts/{id}/requests`);
+- writes each request as `<id>.json` into the requests folder, at most 4 waiting at a time, so
+  the other replicas of a busy endpoint get the rest;
+- sends back the `<id>.json` answers the container renames into the responses folder.
+An answer the backend refuses, e.g. one larger than 4 MiB, is sent as an error instead. The
+replica ends when the backend cancels it (scale down) or the container exits.
 ### Code layout
 
 | Module | Role |

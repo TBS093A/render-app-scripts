@@ -1,6 +1,7 @@
 """Attempt execution and the agent loop against fakes (no docker, no backend)."""
 
 import asyncio
+import json
 from dataclasses import replace
 from functools import partial
 
@@ -308,3 +309,22 @@ def test_an_internet_attempt_never_runs_as_root(config):
     execution, client, _ = execute(root, runner, a=assignment(network=INTERNET))
     assert asyncio.run(execution.run()) == Phase.FAILED
     assert runner.handles == [] and "root" in client.events[-1][1]["error"]
+
+
+# --- inference endpoint replicas ---------------------------------------------------------------
+
+REQUEST_ID = "11111111-2222-3333-4444-555555555555"
+RELAY = {"requests": "/work/in/requests", "responses": "/work/out/responses"}
+
+
+def test_a_replica_gets_its_requests_and_its_answers_are_sent_back(config):
+    answer = json.dumps({"output": {"text": "Hi"}}).encode()
+    runner = FakeRunner(Script(lines=["Ready", "x", "y", "z"], delay=0.1, early_files={f"/work/out/responses/{REQUEST_ID}.json": answer}))
+    kept = replace(config, keep_work_dirs=True)
+    client = FakeClient()
+    client.queued = [{"id": REQUEST_ID, "input": {"prompt": "Hello"}}]
+    execution, _, _ = execute(kept, runner, client=client, a=assignment(relay=RELAY, outputs={}))
+    assert asyncio.run(execution.run()) == Phase.SUCCEEDED
+    assert client.answers == [{"id": REQUEST_ID, "output": {"text": "Hi"}}]
+    request = runner.handles[0].host(f"/work/in/requests/{REQUEST_ID}.json")
+    assert json.loads(request.read_text()) == {"prompt": "Hello"}  # nobody took it in the fake

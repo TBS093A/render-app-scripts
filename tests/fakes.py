@@ -9,7 +9,14 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from xgpu_agent.container import ContainerSpec
-from xgpu_agent.protocol import CONTAINER_WORK_ROOT, EventResponse, HeartbeatResponse, SelfResponse, UploadTarget
+from xgpu_agent.protocol import (
+    CONTAINER_WORK_ROOT,
+    ClaimResponse,
+    EventResponse,
+    HeartbeatResponse,
+    SelfResponse,
+    UploadTarget,
+)
 
 
 @dataclass
@@ -146,6 +153,8 @@ class FakeClient:
         self.self_payloads: list[dict] = []
         self.stop_after = stop_after
         self.tasks_limit = tasks_limit  # the server's tasks_limit in the "backend"
+        self.queued: list[dict] = []  # requests of an endpoint replica, handed out by claim_requests
+        self.answers: list[dict] = []
 
     async def update_self(self, payload: dict) -> SelfResponse:
         self.self_payloads.append(payload)
@@ -168,3 +177,13 @@ class FakeClient:
 
     def statuses(self, attempt_id: int) -> list[str]:
         return [b["status"] for i, b in self.events if i == attempt_id and "status" in b]
+
+    async def claim_requests(self, attempt_id: int, limit: int, wait_seconds: float) -> ClaimResponse:
+        taken, self.queued = self.queued[:limit], self.queued[limit:]
+        if not taken:
+            await asyncio.sleep(0.01)
+        return ClaimResponse(requests=taken, stop=False)
+
+    async def send_answers(self, attempt_id: int, answers: list[dict]) -> list[str]:
+        self.answers.extend(answers)
+        return [a["id"] for a in answers]
