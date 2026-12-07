@@ -1,15 +1,17 @@
 # Render Scripts
 
-## xgpu node agent (`xgpu_agent/`)
+## xgpu node agent (`agent/`, Go)
 
 The agent turns a machine with an NVIDIA GPU into a worker of the render-app backend (xgpu platform,
-`application_v2`). It replaces `server_worker.py`, which talked to endpoints that no longer exist.
+`application_v2`). It is one static Go binary without dependencies (no cgo, nothing but the Go
+standard library), built for `linux/amd64` and `linux/arm64`. It replaces the Python agent in
+`xgpu_agent/`, which it ports one to one (same protocol, settings, sandbox and behaviour); the
+Python package stays for now as the reference and for its integration and e2e suites.
 
 How it works:
 
-1. On start it sends `PUT /agent/v1/self` with the GPUs (NVML, or `nvidia-smi` as a fallback; memory in
-   MiB, the scheduler filters on it), CPU and RAM (psutil), and `capabilities`, `site`, `labels` from the
-   configuration.
+1. On start it sends `PUT /agent/v1/self` with the GPUs (`nvidia-smi`; memory in MiB, the scheduler
+   filters on it), CPU and RAM (`/proc`), and `capabilities`, `site`, `labels` from the configuration.
 2. It sends `POST /agent/v1/heartbeat` every `heartbeat_interval_seconds` (from the backend's answer)
    with the attempts it holds and live metrics. Work is pulled, so the node can sit behind NAT and needs
    no open ports.
@@ -31,7 +33,7 @@ How it works:
 
 ### Requirements
 
-- Linux with systemd, Python 3.11+, Docker Engine
+- Linux with systemd and Docker Engine (to build from a checkout: Go 1.25, or docker alone)
 - For GPU work: the NVIDIA driver and the NVIDIA Container Toolkit (below). Without a GPU the node
   still runs CPU jobs (`device=CPU`); the agent then starts containers without `--gpus`.
 
@@ -80,8 +82,10 @@ Then, from a checkout of this repository:
 sudo deploy/install.sh --backend https://api.example.com --token "$SERVER_TOKEN"
 ```
 
-The script creates the `xgpu-agent` system user (member of the `docker` group), installs the agent
-into a virtualenv in `/opt/xgpu-agent`, writes the settings to `/etc/xgpu-agent/agent.env` (readable
+The script creates the `xgpu-agent` system user (member of the `docker` group), builds the agent
+(with a local Go, else in the `golang` image) or takes a release binary (`--binary
+xgpu-agent-linux-amd64`, from the `agent-v*` GitHub releases), installs it as
+`/opt/xgpu-agent/bin/xgpu-agent`, writes the settings to `/etc/xgpu-agent/agent.env` (readable
 by root and the service only), installs [`deploy/xgpu-agent.service`](deploy/xgpu-agent.service) and
 starts it. Running it again upgrades the agent and keeps the settings. Other settings go into the env
 file, followed by `sudo systemctl restart xgpu-agent`. Logs: `journalctl -u xgpu-agent -f`.
@@ -93,7 +97,7 @@ locked down (`ProtectSystem=strict`, `NoNewPrivileges`, its only writable direct
 To run it by hand instead (development):
 
 ```bash
-set -a; . ./.env; set +a; .venv/bin/xgpu-agent
+(cd agent && go build -o xgpu-agent ./cmd/xgpu-agent) && set -a && . ./.env && set +a && agent/xgpu-agent
 ```
 
 ### Blender image
@@ -227,22 +231,37 @@ An answer the backend refuses, e.g. one larger than 4 MiB, is sent as an error i
 replica ends when the backend cancels it (scale down) or the container exits.
 ### Code layout
 
-| Module | Role |
-| --- | --- |
-| `protocol.py` | The whole wire protocol (messages, limits, HTTP client); the spec to port to Go or Rust |
-| `progress.py` | Pure: log line → progress, batching of log lines into events |
-| `attempt.py` | Pure: attempt state machine, container/host path mapping |
-| `slots.py` | Pure: the backend's `tasks_limit`, local queue, heartbeat `cancel` handling |
-| `container.py` | Pure: container sandbox and limits (`RunPolicy`), the only place that builds `docker run` |
-| `config.py` | Parsing of the `XGPU_*` variables |
-| `runner.py` | I/O: containers through the docker CLI |
-| `transfer.py` | I/O: presigned GET / POST |
-| `workspace.py` | I/O: attempt directories (create, hand over to the container user, list outputs, remove) |
-| `sysinfo.py` | I/O: GPU / CPU / RAM inventory, host facts and metrics |
-| `agent.py` | Orchestration: heartbeat loop, execution of one attempt |
-| `__main__.py` | Composition root: config → policy → adapters → agent |
+Go packages under `agent/internal/` (the Python modules of `xgpu_agent/` have the same names and roles):
 
-### Tests
+| Package | Role |
+| --- | --- |
+| `protocol` | The whole wire protocol (messages, defaults, limits, HTTP client) |
+| `progress` | Pure: log line → progress, batching of log lines into events |
+| `attempt` | Pure: attempt state machine, container/host path mapping |
+| `slots` | Pure: the backend's `tasks_limit`, local queue, heartbeat `cancel` handling |
+| `sandbox` | Pure: container sandbox and limits (`Policy`), the only place that builds `docker run` |
+| `config` | Parsing of the `XGPU_*` variables |
+| `runner` | I/O: containers through the docker CLI |
+| `transfer` | I/O: presigned GET / POST (with a known length: S3 refuses chunked POSTs) / PUT |
+| `workspace` | I/O: attempt directories (create, hand over to the container user, list outputs, remove) |
+| `relay` | I/O: requests and answers of an inference endpoint replica |
+| `sysinfo` | I/O: GPU / CPU / RAM inventory from `nvidia-smi` and `/proc`, host facts and metrics |
+| `agent` | Orchestration: heartbeat loop (`agent.go`), execution of one attempt (`execution.go`) |
+| `cmd/xgpu-agent` | Composition root: config → policy → adapters → agent |
+
+### Tests (Go agent)
+
+```bash
+cd agent && go vet ./... && go test -race ./...
+```
+
+Unit tests cover every package; the agent runs against fakes of the backend, docker and storage
+(the same scenarios as the Python suite). `internal/runner` runs `busybox` containers through the
+real docker CLI and checks the sandbox (read-only root, no network, the container user); it skips
+without docker. The workflow [`agent.yml`](.github/workflows/agent.yml) runs all of it and builds the
+static binaries; a tag `agent-v<version>` publishes them as a GitHub release.
+
+### Tests (Python agent)
 
 ```bash
 python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev,nvml]"
