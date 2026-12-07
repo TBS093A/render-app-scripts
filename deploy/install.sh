@@ -3,8 +3,9 @@
 #
 #   sudo deploy/install.sh                          # install / upgrade, start when configured
 #   sudo deploy/install.sh --token <server token> --backend https://api.example.com
+#   sudo deploy/install.sh --binary ./xgpu-agent-linux-amd64   # a release binary instead of a build
 #
-# Layout: code in /opt/xgpu-agent (virtualenv), settings in /etc/xgpu-agent/agent.env (mode 600),
+# Layout: the static binary in /opt/xgpu-agent/bin, settings in /etc/xgpu-agent/agent.env (mode 640),
 # attempt directories in /var/lib/xgpu-agent, service user xgpu-agent (member of the docker group).
 set -euo pipefail
 
@@ -14,7 +15,7 @@ ENV_FILE=$CONFIG_DIR/agent.env
 UNIT=/etc/systemd/system/xgpu-agent.service
 SERVICE_USER=xgpu-agent
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-PYTHON=${PYTHON:-python3}
+BINARY=""
 TOKEN=""
 BACKEND=""
 START=1
@@ -27,7 +28,7 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --token) TOKEN=$2; shift 2 ;;
     --backend) BACKEND=$2; shift 2 ;;
-    --python) PYTHON=$2; shift 2 ;;
+    --binary) BINARY=$2; shift 2 ;;
     --no-start) START=0; shift ;;
     -h|--help) usage ;;
     *) usage 1 ;;
@@ -37,8 +38,6 @@ done
 [[ $EUID -eq 0 ]] || die "run as root (sudo $0)"
 command -v systemctl >/dev/null || die "systemd is required"
 command -v docker >/dev/null || die "docker is required (https://docs.docker.com/engine/install/)"
-"$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null \
-  || die "python 3.11+ is required (set --python /usr/bin/python3.11)"
 
 if command -v nvidia-smi >/dev/null; then
   if ! docker info --format '{{json .Runtimes}}' | grep -q nvidia; then
@@ -54,10 +53,22 @@ if ! id "$SERVICE_USER" >/dev/null 2>&1; then
 fi
 usermod -aG docker "$SERVICE_USER"
 
-log "virtualenv $PREFIX"
-[[ -x $PREFIX/bin/python ]] || "$PYTHON" -m venv "$PREFIX"
-"$PREFIX/bin/pip" install --quiet --upgrade pip
-"$PREFIX/bin/pip" install --quiet --upgrade "${SRC}[nvml]"
+log "agent binary $PREFIX/bin/xgpu-agent"
+if [[ -z $BINARY ]]; then  # build the static binary: with a local Go, else in the golang image
+  BINARY=$(mktemp)
+  trap 'rm -f "$BINARY"' EXIT
+  VERSION=$(git -C "$SRC" describe --tags --always 2>/dev/null || echo dev)
+  if command -v go >/dev/null; then
+    (cd "$SRC/agent" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$BINARY" ./cmd/xgpu-agent)
+  else
+    docker run --rm -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false -v "$SRC/agent:/src:ro" -v "$(dirname "$BINARY"):/out" -w /src \
+      golang:1.25 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "/out/$(basename "$BINARY")" ./cmd/xgpu-agent
+  fi
+fi
+"$BINARY" --version >/dev/null || die "$BINARY is not a working xgpu-agent binary"
+install -d -m 0755 "$PREFIX/bin"
+install -m 0755 "$BINARY" "$PREFIX/bin/xgpu-agent.new"
+mv -f "$PREFIX/bin/xgpu-agent.new" "$PREFIX/bin/xgpu-agent"  # atomic: a running agent keeps its file
 
 log "settings $ENV_FILE"
 install -d -m 0750 -o root -g "$SERVICE_USER" "$CONFIG_DIR"

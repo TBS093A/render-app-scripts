@@ -1,0 +1,79 @@
+# The Go node agent (agent/): format, vet, unit tests with the race detector, the docker runner
+# against the runner's docker daemon, and static binaries for amd64 and arm64. A tag agent-v*
+# publishes the binaries as a GitHub release (install.sh --version installs one).
+name: agent
+
+on:
+  pull_request:
+    branches: [develop]
+    paths: ["agent/**", ".github/workflows/agent.yml"]
+  push:
+    branches-ignore: [master]
+    paths: ["agent/**", ".github/workflows/agent.yml"]
+    tags: ["agent-v*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: agent
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: go vet
+        run: go vet ./...
+      - name: go test (race; the docker runner on busybox)
+        run: go test -race -count=1 ./...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.mod
+      - name: static binary
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+        run: |
+          go build -trimpath -ldflags "-s -w -X main.version=${VERSION#agent-}" -o "dist/xgpu-agent-linux-${GOARCH}" ./cmd/xgpu-agent
+          cd dist && sha256sum "xgpu-agent-linux-${GOARCH}" > "xgpu-agent-linux-${GOARCH}.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xgpu-agent-linux-${{ matrix.arch }}
+          path: agent/dist/
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: GitHub release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "xgpu-agent ${GITHUB_REF_NAME#agent-}" --generate-notes xgpu-agent-*

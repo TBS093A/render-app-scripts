@@ -1,0 +1,78 @@
+// Command xgpu-agent is the node agent: it registers the node with the xgpu backend, pulls
+// attempts with heartbeats and runs each one in a sandboxed docker container. Settings come from
+// XGPU_* environment variables (see README). Exit status: 0 stopped, 2 bad settings or a
+// rejected server token.
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/TBS093A/render-app-scripts/agent/internal/agent"
+	"github.com/TBS093A/render-app-scripts/agent/internal/config"
+	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
+	"github.com/TBS093A/render-app-scripts/agent/internal/runner"
+	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
+	"github.com/TBS093A/render-app-scripts/agent/internal/sysinfo"
+	"github.com/TBS093A/render-app-scripts/agent/internal/transfer"
+)
+
+// version is set at build time (-ldflags "-X main.version=...").
+var version = "dev"
+
+func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "version") {
+		fmt.Println("xgpu-agent", version)
+		return
+	}
+	os.Exit(run())
+}
+
+func logLevel(name string) slog.Level {
+	var level slog.Level
+	if level.UnmarshalText([]byte(strings.ToUpper(strings.TrimSpace(name)))) != nil {
+		return slog.LevelInfo
+	}
+	return level
+}
+
+func run() int {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel(os.Getenv("XGPU_LOG_LEVEL"))})))
+	cfg, err := config.FromEnv(os.Getenv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "xgpu-agent:", err)
+		return 2
+	}
+	policy, err := sandbox.BuildPolicy(cfg, sysinfo.HostFacts())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "xgpu-agent:", err)
+		return 2
+	}
+	gpus := policy.GPUs
+	if gpus == "" {
+		gpus = "none"
+	}
+	slog.Info("xgpu-agent "+version, "user", policy.User, "gpus", gpus, "network", policy.Network,
+		"read_only", policy.ReadOnly, "host_cpus", policy.HostCPUs, "host_memory_mb", policy.HostMemoryMB)
+	if err := os.MkdirAll(cfg.WorkDir, 0o750); err != nil {
+		fmt.Fprintln(os.Stderr, "xgpu-agent:", err)
+		return 2
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	client := protocol.NewClient(cfg.BackendURL, cfg.ServerToken, 60*time.Second)
+	metrics := &sysinfo.Metrics{}
+	a := agent.New(cfg, client, runner.NewDocker(policy, cfg.Docker), transfer.NewHTTP(), sysinfo.Inventory, metrics.Collect)
+	if err := a.Run(ctx); err != nil {
+		slog.Error(err.Error() + ": check XGPU_SERVER_TOKEN")
+		return 2
+	}
+	return 0
+}
