@@ -4,9 +4,9 @@
 
 The agent turns a machine with an NVIDIA GPU into a worker of the render-app backend (xgpu platform,
 `application_v2`). It is one static Go binary without dependencies (no cgo, nothing but the Go
-standard library), built for `linux/amd64` and `linux/arm64`. It replaces the Python agent in
-`xgpu_agent/`, which it ports one to one (same protocol, settings, sandbox and behaviour); the
-Python package stays for now as the reference and for its integration and e2e suites.
+standard library), built for `linux/amd64` and `linux/arm64`. It replaced the earlier Python
+agent (`xgpu_agent/`, removed; see the git history) one to one: same protocol, settings, sandbox
+and behaviour.
 
 How it works:
 
@@ -169,7 +169,7 @@ Nodes list them in `XGPU_CAPABILITIES` (`...,batch-inference,image-generation,lo
 ### Container sandbox
 
 Attempts run untrusted workloads, so each container gets the same sandbox, built in one place
-(`xgpu_agent/container.py`):
+(`agent/internal/sandbox`):
 
 - `--network none`: the agent moves inputs and outputs, the container needs no network
 - `--read-only` root filesystem; writable are only `/work` (the attempt directory) and a tmpfs `/tmp`
@@ -255,7 +255,7 @@ An answer the backend refuses, e.g. one larger than 4 MiB, is sent as an error i
 replica ends when the backend cancels it (scale down) or the container exits.
 ### Code layout
 
-Go packages under `agent/internal/` (the Python modules of `xgpu_agent/` have the same names and roles):
+Go packages under `agent/internal/`:
 
 | Package | Role |
 | --- | --- |
@@ -280,40 +280,10 @@ cd agent && go vet ./... && go test -race ./...
 ```
 
 Unit tests cover every package; the agent runs against fakes of the backend, docker and storage
-(the same scenarios as the Python suite). `internal/runner` runs `busybox` containers through the
+(the scenarios of the former Python suite). `internal/runner` runs `busybox` containers through the
 real docker CLI and checks the sandbox (read-only root, no network, the container user); it skips
 without docker. The workflow [`agent.yml`](.github/workflows/agent.yml) runs all of it and builds the
 static binaries; a tag `agent-v<version>` publishes them as a GitHub release.
-
-### Tests (Python agent)
-
-```bash
-python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev,nvml]"
-```
-
-Three levels, each slower and more real:
-
-| Level | Command | What runs |
-| --- | --- | --- |
-| unit | `.venv/bin/pytest -m "not integration and not e2e"` | logic, the agent against fakes; no docker, no backend |
-| integration | `XGPU_IT_BACKEND_PYTHON=... .venv/bin/pytest -m integration` | backend (subprocess) + PostgreSQL in docker, real agent loop, fake containers and storage; the docker runner and sandbox on `busybox` |
-| e2e | `.venv/bin/pytest -m e2e` | backend image + PostgreSQL + MinIO in docker, the `xgpu-agent` CLI with real docker and the Blender and ffmpeg images, a generated `.blend` rendered on the CPU, then encoded to MP4 with x264; checks the frames and the video in MinIO and the `ThreeDRender` record |
-
-`pytest` alone runs unit and integration (integration skips without `XGPU_IT_BACKEND_PYTHON`); e2e
-runs only with `-m e2e` and needs the Blender image built first. The integration level needs a Python
-3.11 environment with the backend's requirements:
-
-```bash
-python3.11 -m venv /tmp/xgpu-backend-venv && /tmp/xgpu-backend-venv/bin/pip install -r ../render-app-backend--platform-core/application_v2/requirements.txt
-```
-
-The backend is taken from `XGPU_IT_BACKEND_REPO` (default: `../render-app-backend--platform-core`) at
-the committed `XGPU_IT_BACKEND_REF` (default: `feat/platform-core`), so work in progress in that
-checkout does not break the suite; `XGPU_IT_BACKEND_REF=worktree` tests its files as they are.
-
-MinIO no longer publishes Docker images, so the tests use Chainguard's build (`chainguard/minio`,
-pinned by digest, the same as the backend's Helm chart). The e2e test uploads the `.blend` the way a
-client does: `POST /3d/models`, then `PUT` to the returned `upload_url`.
 
 ## Legacy render scripts (Jenkins)
 
