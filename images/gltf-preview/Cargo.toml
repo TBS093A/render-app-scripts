@@ -1,0 +1,20 @@
+[package]
+name = "gltf-preview"
+version = "0.1.0"
+edition = "2024"
+description = "Headless glTF/GLB thumbnails and turntable product renders with wgpu (xgpu gltf-preview workload)"
+license = "MIT"
+publish = false
+rust-version = "1.90"
+
+[dependencies]
+wgpu = "31"
+gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names", "KHR_materials_emissive_strength"] }
+glam = { version = "0.34", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+pollster = "1"
+
+[profile.release]
+lto = "thin"
+strip = true
