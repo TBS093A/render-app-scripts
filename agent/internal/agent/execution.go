@@ -263,14 +263,29 @@ func (e *Execution) spec(paths attempt.Paths) (sandbox.Spec, error) {
 	env["XGPU_JOB_ID"] = a.JobID
 	env["XGPU_RANK"] = strconv.Itoa(a.Rank)
 	env["XGPU_GROUP_SIZE"] = strconv.Itoa(a.GroupSize)
+	cpuCores := a.Requirements.CPUCores
+	ramMB := a.Requirements.RAMMB
+	var gpuUUIDs []string
+	if a.Allocation != nil {
+		gpuUUIDs = a.Allocation.GPUUUIDs
+		if a.Allocation.CPUCores > 0 {
+			cpuCores = a.Allocation.CPUCores
+		}
+		if a.Allocation.RAMMB > 0 {
+			ramMB = a.Allocation.RAMMB
+		}
+	}
 	spec := sandbox.Spec{
-		Name:    fmt.Sprintf("xgpu-attempt-%d", a.AttemptID),
-		Image:   a.Image,
-		Command: a.Command,
-		Env:     env,
-		Mounts:  []sandbox.Mount{{Host: paths.Work, Container: protocol.ContainerWorkRoot}},
-		GPU:     a.Requirements.GPU,
-		Slots:   e.slots,
+		Name:     fmt.Sprintf("xgpu-attempt-%d", a.AttemptID),
+		Image:    a.Image,
+		Command:  a.Command,
+		Env:      env,
+		Mounts:   []sandbox.Mount{{Host: paths.Work, Container: protocol.ContainerWorkRoot}},
+		GPU:      a.Requirements.GPU,
+		GPUUUIDs: gpuUUIDs,
+		CPUCores: cpuCores,
+		RAMMB:    ramMB,
+		Slots:    e.slots,
 	}
 	return spec, e.network(&spec)
 }

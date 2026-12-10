@@ -133,3 +133,40 @@ func TestASpecCanTakeTheGangNetworkAWritableRootAndItsOwnUser(t *testing.T) {
 		t.Errorf("plain: %q", plain)
 	}
 }
+
+func TestRunArgsPassesOnlyAssignedGPUUUIDsAndExplicitResources(t *testing.T) {
+	policy, _ := BuildPolicy(cfg, gpuHost)
+	args, err := RunArgs(Spec{
+		Name:     "xgpu-attempt-42",
+		Image:    "xgpu-inference:3",
+		Command:  []string{"python", "train.py"},
+		GPU:      true,
+		GPUUUIDs: []string{"GPU-aaaa-0001", "GPU-aaaa-0003"},
+		CPUCores: 8,
+		RAMMB:    32768,
+		Slots:    2,
+	}, policy)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := after(args, "--gpus"); got != "device=GPU-aaaa-0001,GPU-aaaa-0003" {
+		t.Fatalf("expected exact GPU device list, got --gpus %q", got)
+	}
+	if got := after(args, "--cpus"); got != "8" {
+		t.Fatalf("expected --cpus 8, got %q", got)
+	}
+	if got := after(args, "--memory"); got != "32768m" {
+		t.Fatalf("expected --memory 32768m, got %q", got)
+	}
+
+	// Reject malformed GPU UUID
+	if _, err := RunArgs(Spec{Name: "bad", Image: "img", GPU: true, GPUUUIDs: []string{"GPU-1; rm -rf /"}}, policy); err == nil {
+		t.Fatal("expected invalid GPU UUID to be rejected")
+	}
+
+	// Reject GPU UUIDs on a CPU-only node
+	cpuPolicy, _ := BuildPolicy(cfg, cpuHost)
+	if _, err := RunArgs(Spec{Name: "nogpu", Image: "img", GPUUUIDs: []string{"GPU-0"}}, cpuPolicy); !errors.Is(err, ErrNoGPU) {
+		t.Fatalf("expected ErrNoGPU on CPU host, got %v", err)
+	}
+}

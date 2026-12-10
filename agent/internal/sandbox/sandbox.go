@@ -37,13 +37,16 @@ var ErrNoGPU = errors.New("the task needs a GPU, but this node has no GPU access
 type Mount struct{ Host, Container string }
 
 type Spec struct {
-	Name    string
-	Image   string
-	Command []string
-	Env     map[string]string
-	Mounts  []Mount
-	GPU     bool // the task needs a GPU (assignment requirements)
-	Slots   int  // attempt containers sharing the host (the server's tasks_limit)
+	Name     string
+	Image    string
+	Command  []string
+	Env      map[string]string
+	Mounts   []Mount
+	GPU      bool     // the task needs a GPU (assignment requirements)
+	GPUUUIDs []string // exact GPU UUIDs leased by the scheduler (R02)
+	CPUCores float64  // explicit CPU core reservation (0 = slot share)
+	RAMMB    int      // explicit RAM reservation in MiB (0 = slot share)
+	Slots    int      // attempt containers sharing the host (the server's tasks_limit)
 	// overrides of the policy
 	Network  string // a multi-node gang: the host network; an internet attempt: a bridge
 	ShmSize  string // /dev/shm size (NCCL between the GPUs of a gang rank)
@@ -87,6 +90,42 @@ func (p Policy) Resources(slots int, gpu bool) (Resources, error) {
 	}
 	if gpu {
 		r.GPUs = p.GPUs
+	}
+	return r, nil
+}
+
+// ResolveSpecResources applies explicit scheduler allocations (R01/R02) on top of node policy:
+// assigned GPU UUIDs are passed exclusively via --gpus device=<uuid1>,<uuid2> (never "all").
+func (p Policy) ResolveSpecResources(spec Spec) (Resources, error) {
+	needsGPU := spec.GPU || len(spec.GPUUUIDs) > 0
+	r, err := p.Resources(spec.Slots, needsGPU)
+	if err != nil {
+		return Resources{}, err
+	}
+	if spec.CPUCores > 0 {
+		cpus := spec.CPUCores
+		if p.HostCPUs > 0 && cpus > float64(p.HostCPUs) {
+			cpus = float64(p.HostCPUs)
+		}
+		r.CPUs = math.Round(cpus*100) / 100
+	}
+	if spec.RAMMB > 0 {
+		mem := spec.RAMMB
+		if p.HostMemoryMB > 0 && mem > p.HostMemoryMB {
+			mem = p.HostMemoryMB
+		}
+		r.MemoryMB = max(512, mem)
+	}
+	if len(spec.GPUUUIDs) > 0 {
+		clean := make([]string, 0, len(spec.GPUUUIDs))
+		for _, id := range spec.GPUUUIDs {
+			trimmed := strings.TrimSpace(id)
+			if trimmed == "" || strings.ContainsAny(trimmed, " \t\n\r,\"'") {
+				return Resources{}, fmt.Errorf("invalid GPU device identifier %q", id)
+			}
+			clean = append(clean, trimmed)
+		}
+		r.GPUs = "device=" + strings.Join(clean, ",")
 	}
 	return r, nil
 }
@@ -202,7 +241,7 @@ func BuildPolicy(c config.Config, host HostFacts) (Policy, error) {
 
 // RunArgs is the docker command line of the attempt (without the docker binary).
 func RunArgs(spec Spec, p Policy) ([]string, error) {
-	r, err := p.Resources(spec.Slots, spec.GPU)
+	r, err := p.ResolveSpecResources(spec)
 	if err != nil {
 		return nil, err
 	}
