@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,13 +55,14 @@ type Execution struct {
 	ctx     context.Context // cancelled when the attempt is stopped or failed from outside
 	cancel  context.CancelFunc
 
-	mu        sync.Mutex
-	handle    runner.Handle
-	log       *os.File // full container output, next to (not inside) the container's mount
-	outputDir string
-	relay     *relay.Relay
-	uploaded  map[string]workspace.Stamp // outputs already uploaded (synced while running)
-	syncedAt  time.Time
+	mu              sync.Mutex
+	handle          runner.Handle
+	checkpointGrace time.Duration
+	log             *os.File // full container output, next to (not inside) the container's mount
+	outputDir       string
+	relay           *relay.Relay
+	uploaded        map[string]workspace.Stamp // outputs already uploaded (synced while running)
+	syncedAt        time.Time
 }
 
 func newExecution(a protocol.Assignment, d deps, slots int) *Execution {
@@ -98,6 +101,23 @@ func (e *Execution) FailAndStop(reason string) {
 	}
 }
 
+// CheckpointAndStop: graceful preemption or controlled drain (T04 + S05).
+// Marks phase CheckpointSaved and stops the container; Run() flushes sync_dirs (manifest.json last)
+// before reporting CHECKPOINT_SAVED and cleaning up the workspace.
+func (e *Execution) CheckpointAndStop(grace time.Duration, reason string) {
+	if !e.state.Checkpoint(reason) {
+		return
+	}
+	if grace <= 0 {
+		grace = 30 * time.Second
+	}
+	e.mu.Lock()
+	e.checkpointGrace = grace
+	e.mu.Unlock()
+	slog.Info("checkpointing and stopping attempt", "attempt", e.ID(), "reason", reason, "grace", grace)
+	e.teardown()
+}
+
 func (e *Execution) teardown() {
 	e.cancel()
 	if h := e.currentHandle(); h != nil {
@@ -122,6 +142,17 @@ func (e *Execution) Run() (attempt.Phase, error) {
 	}
 	if h := e.currentHandle(); h != nil {
 		h.Stop() // no-op when the container already ended
+	}
+	if e.state.Phase() == attempt.CheckpointSaved && planned {
+		e.mu.Lock()
+		grace := e.checkpointGrace
+		e.mu.Unlock()
+		if grace <= 0 {
+			grace = 30 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), grace)
+		e.syncForCheckpoint(ctx)
+		cancel()
 	}
 	if e.log != nil {
 		e.log.Close()
@@ -402,6 +433,21 @@ func (e *Execution) flush(final bool) error {
 	return nil
 }
 
+// orderSyncFilesManifestLast sorts checkpoint files so shards are always uploaded before
+// manifest.json, enforcing the T03 commit-manifest-last protocol.
+func orderSyncFilesManifestLast(files []workspace.Synced) []workspace.Synced {
+	ordered := append([]workspace.Synced(nil), files...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		iManifest := strings.HasSuffix(ordered[i].Name, "/manifest.json") || ordered[i].Name == "manifest.json"
+		jManifest := strings.HasSuffix(ordered[j].Name, "/manifest.json") || ordered[j].Name == "manifest.json"
+		if iManifest != jManifest {
+			return !iManifest
+		}
+		return ordered[i].Name < ordered[j].Name
+	})
+	return ordered
+}
+
 // sync uploads new or changed files of outputs.sync_dirs while the container runs (e.g.
 // checkpoints, so a restarted gang resumes from them). Failures are retried at the next sync.
 func (e *Execution) sync() {
@@ -410,7 +456,9 @@ func (e *Execution) sync() {
 	if len(o.SyncDirs) == 0 || e.outputDir == "" || !e.session.HasUpload() {
 		return
 	}
-	files := workspace.SettledFiles(e.outputDir, o.SyncDirs, e.uploaded, time.Now().Add(-e.config.SyncSettle))
+	files := orderSyncFilesManifestLast(
+		workspace.SettledFiles(e.outputDir, o.SyncDirs, e.uploaded, time.Now().Add(-e.config.SyncSettle)),
+	)
 	for _, f := range files {
 		if err := e.session.Upload(e.ctx, o.Prefix+f.Name, f.Path); err != nil {
 			slog.Warn("sync failed, retrying later", "attempt", e.ID(), "file", f.Name, "error", err)
@@ -420,6 +468,29 @@ func (e *Execution) sync() {
 	}
 	if len(files) > 0 {
 		slog.Info("synced files", "attempt", e.ID(), "count", len(files))
+	}
+}
+
+// syncForCheckpoint flushes all sync_dirs immediately after container stop (ignoring SyncSettle)
+// so newly written checkpoint shards and manifest.json (last) are persisted before reporting
+// CHECKPOINT_SAVED (T03 + T04).
+func (e *Execution) syncForCheckpoint(ctx context.Context) {
+	o := e.assignment.Outputs
+	if len(o.SyncDirs) == 0 || e.outputDir == "" || !e.session.HasUpload() {
+		return
+	}
+	files := orderSyncFilesManifestLast(
+		workspace.SettledFiles(e.outputDir, o.SyncDirs, e.uploaded, time.Now().Add(time.Hour)),
+	)
+	for _, f := range files {
+		if err := e.session.Upload(ctx, o.Prefix+f.Name, f.Path); err != nil {
+			slog.Warn("checkpoint sync upload failed", "attempt", e.ID(), "file", f.Name, "error", err)
+			return
+		}
+		e.uploaded[f.Name] = f.Stamp
+	}
+	if len(files) > 0 {
+		slog.Info("flushed checkpoint files", "attempt", e.ID(), "count", len(files))
 	}
 }
 

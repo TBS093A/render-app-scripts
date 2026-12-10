@@ -146,12 +146,30 @@ func (a *Agent) HeartbeatOnce(ctx context.Context) error {
 			stop = append(stop, e)
 		}
 	}
+	type checkpointReq struct {
+		exec   *Execution
+		grace  time.Duration
+		reason string
+	}
+	var checkpoints []checkpointReq
+	for _, dir := range resp.Checkpoint {
+		if e := a.executions[dir.AttemptID]; e != nil {
+			grace := time.Duration(dir.GraceSeconds) * time.Second
+			if grace <= 0 {
+				grace = 30 * time.Second
+			}
+			checkpoints = append(checkpoints, checkpointReq{exec: e, grace: grace, reason: dir.Reason})
+		}
+	}
 	for _, assignment := range decision.Start {
 		a.launch(assignment)
 	}
 	a.mu.Unlock()
 	for _, id := range decision.DroppedQueued {
 		slog.Info("attempt cancelled before it started", "attempt", id)
+	}
+	for _, cp := range checkpoints {
+		go cp.exec.CheckpointAndStop(cp.grace, cp.reason)
 	}
 	for _, e := range stop {
 		go e.Stop("cancelled by backend") // the container takes a while to stop
@@ -194,16 +212,39 @@ func (a *Agent) fatalError() error {
 	return a.fatal
 }
 
-// Shutdown fails and stops every attempt, so the backend retries them at once, and waits.
+// ShutdownNotifier is an optional Backend capability for controlled agent shutdown (S05).
+type ShutdownNotifier interface {
+	RequestShutdown(ctx context.Context, graceSeconds int, reason string) (protocol.ShutdownResponse, error)
+}
+
+// Shutdown stops every active attempt cleanly and waits for them to finish.
+// Checkpointing workloads (Outputs.SyncDirs non-empty) flush their checkpoints and report
+// CHECKPOINT_SAVED instead of failing, preventing an uncontrolled mass-restart (S05 + T04).
 func (a *Agent) Shutdown() {
 	a.mu.Lock()
 	executions := make([]*Execution, 0, len(a.executions))
+	hasCheckpointing := false
 	for _, e := range a.executions {
 		executions = append(executions, e)
+		if len(e.assignment.Outputs.SyncDirs) > 0 {
+			hasCheckpointing = true
+		}
 	}
 	a.mu.Unlock()
+
+	if hasCheckpointing {
+		if notifier, ok := a.backend.(ShutdownNotifier); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, _ = notifier.RequestShutdown(ctx, 60, "controlled agent shutdown")
+			cancel()
+		}
+	}
 	for _, e := range executions {
-		go e.FailAndStop("agent shut down")
+		if len(e.assignment.Outputs.SyncDirs) > 0 {
+			go e.CheckpointAndStop(60*time.Second, "controlled agent shutdown")
+		} else {
+			go e.FailAndStop("agent shut down")
+		}
 	}
 	a.running.Wait()
 }

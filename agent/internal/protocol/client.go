@@ -141,3 +141,11 @@ func (c *Client) RefreshTransfer(ctx context.Context, attemptID int64) (Transfer
 	err := c.call(ctx, http.MethodPost, fmt.Sprintf("/attempts/%d/transfer-refresh", attemptID), map[string]any{}, &out)
 	return out, err
 }
+
+// RequestShutdown notifies the backend of a controlled agent stop so active attempts can checkpoint (S05).
+func (c *Client) RequestShutdown(ctx context.Context, graceSeconds int, reason string) (ShutdownResponse, error) {
+	var out ShutdownResponse
+	body := map[string]any{"grace_seconds": graceSeconds, "reason": reason}
+	err := c.call(ctx, http.MethodPost, "/shutdown", body, &out)
+	return out, err
+}

@@ -32,9 +32,10 @@ const (
 	MaxLogLinesPerEvent = 1000
 	MaxErrorChars       = 10_000
 
-	StatusRunning   = "RUNNING"
-	StatusSucceeded = "SUCCEEDED"
-	StatusFailed    = "FAILED"
+	StatusRunning         = "RUNNING"
+	StatusSucceeded       = "SUCCEEDED"
+	StatusFailed          = "FAILED"
+	StatusCheckpointSaved = "CHECKPOINT_SAVED"
 )
 
 // InputFile is a presigned GET and the absolute path inside the container.
@@ -207,11 +208,29 @@ func hasKey(data []byte, outer, inner string) bool {
 	return ok
 }
 
+// CheckpointDirective instructs the agent to gracefully flush a checkpoint before preemption/drain (T04).
+type CheckpointDirective struct {
+	AttemptID    int64  `json:"attempt_id"`
+	GraceSeconds int    `json:"grace_seconds"`
+	DeadlineAt   string `json:"deadline_at,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+}
+
 type HeartbeatResponse struct {
-	Assignments              []Assignment `json:"assignments"`
-	Cancel                   []int64      `json:"cancel"`
-	HeartbeatIntervalSeconds float64      `json:"heartbeat_interval_seconds"`
-	TasksLimit               *int         `json:"tasks_limit"` // parallel attempts the owner allows; can change
+	Assignments              []Assignment          `json:"assignments"`
+	Cancel                   []int64               `json:"cancel"`
+	Checkpoint               []CheckpointDirective `json:"checkpoint,omitempty"`
+	LifecycleState           string                `json:"lifecycle_state,omitempty"`
+	HeartbeatIntervalSeconds float64               `json:"heartbeat_interval_seconds"`
+	TasksLimit               *int                  `json:"tasks_limit"` // parallel attempts the owner allows; can change
+}
+
+// ShutdownResponse is returned by POST /agent/v1/shutdown (S05).
+type ShutdownResponse struct {
+	ServerID             int64   `json:"server_id"`
+	LifecycleState       string  `json:"lifecycle_state"`
+	CheckpointAttemptIDs []int64 `json:"checkpoint_attempt_ids"`
+	GraceSeconds         int     `json:"grace_seconds"`
 }
 
 type SelfResponse struct {

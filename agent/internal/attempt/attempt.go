@@ -19,16 +19,17 @@ const (
 	Starting  Phase = "STARTING"  // RUNNING reported, downloading inputs
 	Running   Phase = "RUNNING"   // the container runs
 	Uploading Phase = "UPLOADING" // the container exited 0, uploading outputs
-	Succeeded Phase = "SUCCEEDED"
-	Failed    Phase = "FAILED"
-	Stopped   Phase = "STOPPED" // cancelled by the backend: no final report
+	Succeeded       Phase = "SUCCEEDED"
+	Failed          Phase = "FAILED"
+	Stopped         Phase = "STOPPED"          // cancelled by the backend: no final report
+	CheckpointSaved Phase = "CHECKPOINT_SAVED" // graceful preemption/drain: checkpoint flushed
 )
 
 var transitions = map[Phase][]Phase{
-	Queued:    {Starting, Stopped, Failed},
-	Starting:  {Running, Stopped, Failed},
-	Running:   {Uploading, Stopped, Failed},
-	Uploading: {Succeeded, Stopped, Failed},
+	Queued:    {Starting, Stopped, Failed, CheckpointSaved},
+	Starting:  {Running, Stopped, Failed, CheckpointSaved},
+	Running:   {Uploading, Stopped, Failed, CheckpointSaved},
+	Uploading: {Succeeded, Stopped, Failed, CheckpointSaved},
 }
 
 const tailLines = 40
@@ -51,7 +52,9 @@ func (s *State) Phase() Phase {
 	return s.phase
 }
 
-func terminal(p Phase) bool { return p == Succeeded || p == Failed || p == Stopped }
+func terminal(p Phase) bool {
+	return p == Succeeded || p == Failed || p == Stopped || p == CheckpointSaved
+}
 
 func (s *State) Terminal() bool { return terminal(s.Phase()) }
 
@@ -78,6 +81,17 @@ func (s *State) Stop(reason string) bool {
 		return false
 	}
 	s.stopReason, s.phase = reason, Stopped
+	return true
+}
+
+// Checkpoint: graceful preemption/drain requested; true when this call owns flushing the checkpoint.
+func (s *State) Checkpoint(reason string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if terminal(s.phase) {
+		return false
+	}
+	s.stopReason, s.phase = reason, CheckpointSaved
 	return true
 }
 
@@ -109,6 +123,8 @@ func (s *State) FinalEvent() *protocol.Event {
 	case Succeeded:
 		done := 1.0
 		return &protocol.Event{Status: protocol.StatusSucceeded, Progress: &done}
+	case CheckpointSaved:
+		return &protocol.Event{Status: protocol.StatusCheckpointSaved}
 	case Failed:
 		message := s.err
 		if message == "" {
