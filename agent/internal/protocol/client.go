@@ -134,3 +134,10 @@ func (c *Client) SendAnswers(ctx context.Context, attemptID int64, answers []Ans
 	body := map[string]any{"answers": answers}
 	return c.call(ctx, http.MethodPost, fmt.Sprintf("/attempts/%d/responses", attemptID), body, nil)
 }
+
+// RefreshTransfer obtains fresh short-lived presigned transfer URLs/policies for an active attempt (T01).
+func (c *Client) RefreshTransfer(ctx context.Context, attemptID int64) (TransferCredentials, error) {
+	var out TransferCredentials
+	err := c.call(ctx, http.MethodPost, fmt.Sprintf("/attempts/%d/transfer-refresh", attemptID), map[string]any{}, &out)
+	return out, err
+}

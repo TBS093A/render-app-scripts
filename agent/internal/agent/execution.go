@@ -26,6 +26,7 @@ type Backend interface {
 	UpdateSelf(ctx context.Context, payload protocol.SelfPayload) (protocol.SelfResponse, error)
 	Heartbeat(ctx context.Context, running []int64, metrics map[string]any) (protocol.HeartbeatResponse, error)
 	SendEvent(ctx context.Context, attemptID int64, event protocol.Event) (protocol.EventResponse, error)
+	CredentialProvider
 	relay.Backend
 }
 
@@ -40,6 +41,7 @@ type Execution struct {
 	backend    Backend
 	runner     runner.Runner
 	transfer   transfer.Transfer
+	session    *TransferSession
 	slots      int // attempt containers sharing the host when this one starts
 	finalTries int
 	retryDelay time.Duration
@@ -64,7 +66,8 @@ func newExecution(a protocol.Assignment, d deps, slots int) *Execution {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Execution{
 		assignment: a, config: d.config, backend: d.backend, runner: d.runner, transfer: d.transfer,
-		slots: slots, finalTries: 8, retryDelay: time.Second, now: d.now,
+		session: newTransferSession(a, d.backend, d.transfer, d.now),
+		slots:   slots, finalTries: 8, retryDelay: time.Second, now: d.now,
 		state:   attempt.NewState(a.AttemptID),
 		parser:  progress.NewParser(a.Progress),
 		batcher: progress.NewBatcher(d.config.LogFlush),
@@ -193,8 +196,8 @@ func (e *Execution) run(paths attempt.Paths) error {
 			return err
 		}
 	}
-	for _, input := range paths.Inputs {
-		if err := e.transfer.Download(e.ctx, input.URL, input.Dest); err != nil {
+	for idx, input := range paths.Inputs {
+		if err := e.session.Download(e.ctx, idx, input.URL, input.Dest); err != nil {
 			return e.stoppedOr(err)
 		}
 	}
@@ -404,12 +407,12 @@ func (e *Execution) flush(final bool) error {
 func (e *Execution) sync() {
 	e.syncedAt = e.now()
 	o := e.assignment.Outputs
-	if len(o.SyncDirs) == 0 || e.outputDir == "" || o.Upload == nil {
+	if len(o.SyncDirs) == 0 || e.outputDir == "" || !e.session.HasUpload() {
 		return
 	}
 	files := workspace.SettledFiles(e.outputDir, o.SyncDirs, e.uploaded, time.Now().Add(-e.config.SyncSettle))
 	for _, f := range files {
-		if err := e.transfer.Upload(e.ctx, *o.Upload, o.Prefix+f.Name, f.Path); err != nil {
+		if err := e.session.Upload(e.ctx, o.Prefix+f.Name, f.Path); err != nil {
 			slog.Warn("sync failed, retrying later", "attempt", e.ID(), "file", f.Name, "error", err)
 			return
 		}
@@ -433,11 +436,11 @@ func (e *Execution) uploadOutputs() error {
 			files = append(files, f)
 		}
 	}
-	if len(files) > 0 && o.Upload == nil {
+	if len(files) > 0 && !e.session.HasUpload() {
 		return errors.New("container produced outputs but the assignment has no upload target")
 	}
 	for _, f := range files {
-		if err := e.transfer.Upload(e.ctx, *o.Upload, o.Prefix+f.Name, f.Path); err != nil {
+		if err := e.session.Upload(e.ctx, o.Prefix+f.Name, f.Path); err != nil {
 			return e.stoppedOr(err)
 		}
 	}
@@ -448,7 +451,7 @@ func (e *Execution) uploadOutputs() error {
 // uploadLog sends the full container output to object storage (the backend keeps a tail). Best
 // effort, and not for a stopped attempt, whose task already belongs to another one.
 func (e *Execution) uploadLog(path string) {
-	if e.assignment.LogUpload == "" || e.state.StopRequested() {
+	if !e.session.HasLogUpload() || e.state.StopRequested() {
 		return
 	}
 	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
@@ -456,7 +459,7 @@ func (e *Execution) uploadLog(path string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if err := e.transfer.Put(ctx, e.assignment.LogUpload, path); err != nil {
+	if err := e.session.PutLog(ctx, path); err != nil {
 		slog.Warn("full log not uploaded", "attempt", e.ID(), "error", err)
 	}
 }
