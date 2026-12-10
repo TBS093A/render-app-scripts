@@ -201,9 +201,9 @@ func (p *TpuBackendProvider) BuildRuntimeSpec(runtimeName string, selected []Dev
 		Vendor:      VendorTPU,
 		DevicePaths: paths,
 		Env: map[string]string{
-			"TPU_VISIBLE_DEVICES":        fmt.Sprintf("0-%d", max(0, len(selected)-1)),
-			"TPU_CHIPS_PER_HOST_BOUNDS":  topo,
-			"PJRT_DEVICE":                "TPU",
+			"TPU_VISIBLE_DEVICES":       fmt.Sprintf("0-%d", max(0, len(selected)-1)),
+			"TPU_CHIPS_PER_HOST_BOUNDS": topo,
+			"PJRT_DEVICE":               "TPU",
 		},
 	}, nil
 }
