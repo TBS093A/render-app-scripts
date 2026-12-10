@@ -100,25 +100,52 @@ type Relay struct {
 }
 
 type Assignment struct {
-	ProtocolVersion int               `json:"protocol_version,omitempty"`
-	AttemptID       int64             `json:"attempt_id"`
-	JobID           string            `json:"job_id"`
-	TaskID          int64             `json:"task_id"`
-	WorkloadType    string            `json:"workload_type"`
-	Image           string            `json:"image"`
-	Command         []string          `json:"command"`
-	Rank            int               `json:"rank"`
-	GroupSize       int               `json:"group_size"`
-	LeaseSeconds    int               `json:"lease_seconds"`
-	Requirements    Requirements      `json:"requirements"`
-	Allocation      *Allocation       `json:"allocation,omitempty"`
-	Env             map[string]string `json:"env"`
-	Inputs          []InputFile       `json:"inputs"`
-	Outputs         Outputs           `json:"outputs"`
-	Progress        *ProgressSpec     `json:"progress"`
-	LogUpload       string            `json:"-"` // presigned PUT for the full container log
-	Network         *Network          `json:"network"`
-	Relay           *Relay            `json:"relay"`
+	ProtocolVersion         int               `json:"protocol_version,omitempty"`
+	AttemptID               int64             `json:"attempt_id"`
+	JobID                   string            `json:"job_id"`
+	TaskID                  int64             `json:"task_id"`
+	WorkloadType            string            `json:"workload_type"`
+	Image                   string            `json:"image"`
+	Command                 []string          `json:"command"`
+	Rank                    int               `json:"rank"`
+	GroupSize               int               `json:"group_size"`
+	LeaseSeconds            int               `json:"lease_seconds"`
+	PresignExpiresInSeconds int               `json:"presign_expires_in_seconds,omitempty"`
+	Requirements            Requirements      `json:"requirements"`
+	Allocation              *Allocation       `json:"allocation,omitempty"`
+	Env                     map[string]string `json:"env"`
+	Inputs                  []InputFile       `json:"inputs"`
+	Outputs                 Outputs           `json:"outputs"`
+	Progress                *ProgressSpec     `json:"progress"`
+	LogUpload               string            `json:"-"` // presigned PUT for the full container log
+	Network                 *Network          `json:"network"`
+	Relay                   *Relay            `json:"relay"`
+}
+
+// TransferCredentials is the response of POST /attempts/{id}/transfer-refresh (T01).
+type TransferCredentials struct {
+	AttemptID        int64       `json:"attempt_id"`
+	ExpiresInSeconds int         `json:"expires_in_seconds"`
+	Inputs           []InputFile `json:"inputs"`
+	Outputs          Outputs     `json:"outputs"`
+	LogUpload        string      `json:"-"`
+}
+
+func (c *TransferCredentials) UnmarshalJSON(data []byte) error {
+	type plain TransferCredentials
+	raw := struct {
+		*plain
+		Log *struct {
+			Upload string `json:"upload"`
+		} `json:"log"`
+	}{plain: (*plain)(c)}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Log != nil {
+		c.LogUpload = raw.Log.Upload
+	}
+	return nil
 }
 
 // UnmarshalJSON applies the backend's defaults (a task needs a GPU unless it says otherwise,

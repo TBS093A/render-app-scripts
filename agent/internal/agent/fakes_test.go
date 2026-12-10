@@ -286,6 +286,19 @@ func (b *fakeBackend) SendAnswers(_ context.Context, _ int64, answers []protocol
 	return nil
 }
 
+func (b *fakeBackend) RefreshTransfer(_ context.Context, attemptID int64) (protocol.TransferCredentials, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return protocol.TransferCredentials{
+		AttemptID:        attemptID,
+		ExpiresInSeconds: 3600,
+		Outputs: protocol.Outputs{
+			Upload: &protocol.UploadTarget{URL: "http://storage.refreshed/bucket", Fields: map[string]string{"policy": "fresh"}},
+		},
+		LogUpload: "http://storage.refreshed/bucket/log.txt",
+	}, nil
+}
+
 func (b *fakeBackend) allEvents() []sentEvent {
 	b.mu.Lock()
 	defer b.mu.Unlock()

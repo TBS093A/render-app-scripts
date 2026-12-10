@@ -5,6 +5,7 @@ package transfer
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +18,19 @@ import (
 
 	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
 )
+
+// HTTPStatusError is returned when object storage rejects a request with HTTP >= 300.
+type HTTPStatusError struct {
+	Status int
+}
+
+func (e *HTTPStatusError) Error() string { return fmt.Sprintf("HTTP %d", e.Status) }
+
+// IsAuthOrExpired reports whether err indicates an expired or rejected presigned signature (401/403).
+func IsAuthOrExpired(err error) bool {
+	var statusErr *HTTPStatusError
+	return errors.As(err, &statusErr) && (statusErr.Status == http.StatusUnauthorized || statusErr.Status == http.StatusForbidden)
+}
 
 type Transfer interface {
 	Download(ctx context.Context, url, dest string) error
@@ -55,7 +69,7 @@ func (t *HTTP) retry(ctx context.Context, what string, send func() (*http.Respon
 			if resp.StatusCode < 300 {
 				return nil
 			}
-			err = fmt.Errorf("HTTP %d", resp.StatusCode)
+			err = &HTTPStatusError{Status: resp.StatusCode}
 			if resp.StatusCode < 500 {
 				break
 			}
@@ -81,18 +95,14 @@ func (t *HTTP) Download(ctx context.Context, url, dest string) error {
 		if err == nil {
 			return os.Rename(partial, dest)
 		}
-		status, isStatus := err.(httpStatus)
-		if try >= t.Retries || ctx.Err() != nil || (isStatus && status < 500) {
+		var statusErr *HTTPStatusError
+		if try >= t.Retries || ctx.Err() != nil || (errors.As(err, &statusErr) && statusErr.Status < 500) {
 			_ = os.Remove(partial)
 			return fmt.Errorf("%s failed: %w", what, err)
 		}
 		slog.Warn("transfer failed, retrying", "what", what, "error", err)
 	}
 }
-
-type httpStatus int
-
-func (s httpStatus) Error() string { return fmt.Sprintf("HTTP %d", int(s)) }
 
 func (t *HTTP) download(ctx context.Context, url, partial string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -105,7 +115,7 @@ func (t *HTTP) download(ctx context.Context, url, partial string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return httpStatus(resp.StatusCode)
+		return &HTTPStatusError{Status: resp.StatusCode}
 	}
 	file, err := os.Create(partial)
 	if err != nil {
