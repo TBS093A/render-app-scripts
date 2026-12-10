@@ -26,3 +26,17 @@ func TestProcFiles(t *testing.T) {
 		t.Fatal(busy, all)
 	}
 }
+
+func TestParseNvidiaSMIWithUUID(t *testing.T) {
+	raw := "0, GPU-aaaa-0000, NVIDIA A100, 40960, 512, 12\n1, GPU-aaaa-0001, NVIDIA A100, 40960, 0, 0\n"
+	gpus := ParseNvidiaSMI(raw)
+	if len(gpus) != 2 {
+		t.Fatalf("expected 2 GPUs, got %+v", gpus)
+	}
+	if gpus[0].UUID != "GPU-aaaa-0000" || gpus[0].Name != "NVIDIA A100" || gpus[0].Memory != 40960 || *gpus[0].MemoryUsed != 512 || *gpus[0].Utilization != 12 {
+		t.Fatalf("unexpected GPU 0: %+v", gpus[0])
+	}
+	if gpus[1].UUID != "GPU-aaaa-0001" || *gpus[1].Index != 1 {
+		t.Fatalf("unexpected GPU 1: %+v", gpus[1])
+	}
+}

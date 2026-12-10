@@ -69,8 +69,20 @@ type ProgressSpec struct {
 // Requirements of the task; the scheduler already matched them, the agent sizes the container by
 // them (no GPU access for a CPU task).
 type Requirements struct {
-	GPU            bool `json:"gpu"`
-	MinGPUMemoryMB int  `json:"min_gpu_memory_mb"`
+	GPU               bool     `json:"gpu"`
+	GPUCount          int      `json:"gpu_count,omitempty"`
+	MinGPUMemoryMB    int      `json:"min_gpu_memory_mb"`
+	CPUCores          float64  `json:"cpu_cores,omitempty"`
+	RAMMB             int      `json:"ram_mb,omitempty"`
+	AcceleratorVendor string   `json:"accelerator_vendor,omitempty"`
+	AcceleratorModels []string `json:"accelerator_models,omitempty"`
+}
+
+// Allocation is the exact hardware vector reserved by the scheduler for one attempt (R02).
+type Allocation struct {
+	GPUUUIDs []string `json:"gpu_uuids,omitempty"`
+	CPUCores float64  `json:"cpu_cores,omitempty"`
+	RAMMB    int      `json:"ram_mb,omitempty"`
 }
 
 // Network of an attempt that leaves the sandbox. Mode "site": a multi-node gang whose ranks reach
@@ -88,23 +100,25 @@ type Relay struct {
 }
 
 type Assignment struct {
-	AttemptID    int64             `json:"attempt_id"`
-	JobID        string            `json:"job_id"`
-	TaskID       int64             `json:"task_id"`
-	WorkloadType string            `json:"workload_type"`
-	Image        string            `json:"image"`
-	Command      []string          `json:"command"`
-	Rank         int               `json:"rank"`
-	GroupSize    int               `json:"group_size"`
-	LeaseSeconds int               `json:"lease_seconds"`
-	Requirements Requirements      `json:"requirements"`
-	Env          map[string]string `json:"env"`
-	Inputs       []InputFile       `json:"inputs"`
-	Outputs      Outputs           `json:"outputs"`
-	Progress     *ProgressSpec     `json:"progress"`
-	LogUpload    string            `json:"-"` // presigned PUT for the full container log
-	Network      *Network          `json:"network"`
-	Relay        *Relay            `json:"relay"`
+	ProtocolVersion int               `json:"protocol_version,omitempty"`
+	AttemptID       int64             `json:"attempt_id"`
+	JobID           string            `json:"job_id"`
+	TaskID          int64             `json:"task_id"`
+	WorkloadType    string            `json:"workload_type"`
+	Image           string            `json:"image"`
+	Command         []string          `json:"command"`
+	Rank            int               `json:"rank"`
+	GroupSize       int               `json:"group_size"`
+	LeaseSeconds    int               `json:"lease_seconds"`
+	Requirements    Requirements      `json:"requirements"`
+	Allocation      *Allocation       `json:"allocation,omitempty"`
+	Env             map[string]string `json:"env"`
+	Inputs          []InputFile       `json:"inputs"`
+	Outputs         Outputs           `json:"outputs"`
+	Progress        *ProgressSpec     `json:"progress"`
+	LogUpload       string            `json:"-"` // presigned PUT for the full container log
+	Network         *Network          `json:"network"`
+	Relay           *Relay            `json:"relay"`
 }
 
 // UnmarshalJSON applies the backend's defaults (a task needs a GPU unless it says otherwise,

@@ -19,17 +19,19 @@ import (
 	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
 )
 
-// GPU as nvidia-smi reports it. Memory is MiB: the scheduler filters on it.
+// GPU as nvidia-smi reports it. Memory is MiB: the scheduler filters on it; UUID identifies the card.
 type GPU struct {
 	Index       *int   `json:"index"`
+	UUID        string `json:"uuid,omitempty"`
 	Name        string `json:"name"`
 	Memory      int    `json:"memory"`
 	MemoryUsed  *int   `json:"memory_used"`
 	Utilization *int   `json:"utilization"`
 }
 
-// ParseNvidiaSMI parses
-// --query-gpu=index,name,memory.total,memory.used,utilization.gpu --format=csv,noheader,nounits.
+// ParseNvidiaSMI parses either:
+// - 6 columns: index,uuid,name,memory.total,memory.used,utilization.gpu (R02)
+// - 5 columns: index,name,memory.total,memory.used,utilization.gpu (legacy)
 func ParseNvidiaSMI(output string) []GPU {
 	var gpus []GPU
 	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
@@ -40,15 +42,25 @@ func ParseNvidiaSMI(output string) []GPU {
 		for i := range parts {
 			parts[i] = strings.TrimSpace(parts[i])
 		}
-		gpu := GPU{Index: number(parts[0]), Name: parts[1]}
-		if memory := number(parts[2]); memory != nil {
+		hasUUID := len(parts) >= 6 || strings.HasPrefix(parts[1], "GPU-") || strings.HasPrefix(parts[1], "MIG-")
+		offset := 0
+		var uuid string
+		if hasUUID {
+			uuid = parts[1]
+			offset = 1
+			if len(parts) < 4 {
+				continue
+			}
+		}
+		gpu := GPU{Index: number(parts[0]), UUID: uuid, Name: parts[1+offset]}
+		if memory := number(parts[2+offset]); memory != nil {
 			gpu.Memory = *memory
 		}
-		if len(parts) > 3 {
-			gpu.MemoryUsed = number(parts[3])
+		if len(parts) > 3+offset {
+			gpu.MemoryUsed = number(parts[3+offset])
 		}
-		if len(parts) > 4 {
-			gpu.Utilization = number(parts[4])
+		if len(parts) > 4+offset {
+			gpu.Utilization = number(parts[4+offset])
 		}
 		gpus = append(gpus, gpu)
 	}
@@ -72,7 +84,7 @@ func GPUs() []GPU {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, path,
-		"--query-gpu=index,name,memory.total,memory.used,utilization.gpu",
+		"--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu",
 		"--format=csv,noheader,nounits").Output()
 	if err != nil {
 		slog.Error("nvidia-smi failed", "error", err)
@@ -124,9 +136,13 @@ func cpuModel() string {
 func Inventory() (gpus []map[string]any, cpu map[string]any, ram string) {
 	gpus = []map[string]any{} // [] rather than null: no GPU
 	for _, g := range GPUs() {
-		gpus = append(gpus, map[string]any{
+		entry := map[string]any{
 			"index": g.Index, "name": g.Name, "memory": g.Memory, "memory_used": g.MemoryUsed, "utilization": g.Utilization,
-		})
+		}
+		if g.UUID != "" {
+			entry["uuid"] = g.UUID
+		}
+		gpus = append(gpus, entry)
 	}
 	total, _ := memory()
 	cpu = map[string]any{"model": cpuModel(), "logical_cores": runtime.NumCPU()}
@@ -193,7 +209,11 @@ func (m *Metrics) Collect(running int) map[string]any {
 	}
 	gpus := []map[string]any{}
 	for _, g := range GPUs() {
-		gpus = append(gpus, map[string]any{"index": g.Index, "utilization": g.Utilization, "memory_used": g.MemoryUsed})
+		entry := map[string]any{"index": g.Index, "utilization": g.Utilization, "memory_used": g.MemoryUsed}
+		if g.UUID != "" {
+			entry["uuid"] = g.UUID
+		}
+		gpus = append(gpus, entry)
 	}
 	return map[string]any{
 		"cpu_percent":      m.cpuPercent(),
