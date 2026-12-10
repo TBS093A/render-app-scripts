@@ -15,10 +15,10 @@ import (
 type Phase string
 
 const (
-	Queued    Phase = "QUEUED"    // accepted, waiting for a free slot
-	Starting  Phase = "STARTING"  // RUNNING reported, downloading inputs
-	Running   Phase = "RUNNING"   // the container runs
-	Uploading Phase = "UPLOADING" // the container exited 0, uploading outputs
+	Queued          Phase = "QUEUED"    // accepted, waiting for a free slot
+	Starting        Phase = "STARTING"  // RUNNING reported, downloading inputs
+	Running         Phase = "RUNNING"   // the container runs
+	Uploading       Phase = "UPLOADING" // the container exited 0, uploading outputs
 	Succeeded       Phase = "SUCCEEDED"
 	Failed          Phase = "FAILED"
 	Stopped         Phase = "STOPPED"          // cancelled by the backend: no final report

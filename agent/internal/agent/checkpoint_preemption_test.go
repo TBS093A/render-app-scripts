@@ -13,9 +13,9 @@ import (
 func TestHeartbeatCheckpointDirectiveFlushesSyncDirsManifestLastAndReportsCheckpointSaved(t *testing.T) {
 	h := newHarness(t, runnerOf(script{
 		earlyFiles: map[string]string{
-			"/work/out/checkpoints/gen-000001/manifest.json":                `{"generation":1,"status":"COMMITTED"}`,
-			"/work/out/checkpoints/gen-000001/checkpoint-10/weights.bin":    "weights-data",
-			"/work/out/checkpoints/gen-000001/checkpoint-10/optimizer.bin":  "opt-data",
+			"/work/out/checkpoints/gen-000001/manifest.json":               `{"generation":1,"status":"COMMITTED"}`,
+			"/work/out/checkpoints/gen-000001/checkpoint-10/weights.bin":   "weights-data",
+			"/work/out/checkpoints/gen-000001/checkpoint-10/optimizer.bin": "opt-data",
 		},
 		lines: []string{"Progress:250"},
 		hang:  true,
