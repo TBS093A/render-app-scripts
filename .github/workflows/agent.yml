@@ -20,11 +20,33 @@ defaults:
     working-directory: agent
 
 jobs:
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - name: gitleaks secret scan (SEC01)
+        working-directory: .
+        run: |
+          set -euo pipefail
+          mkdir .gitleaks-src
+          git archive HEAD | tar -x -C .gitleaks-src
+          docker run --rm -v "$PWD:/src" zricethezav/gitleaks:v8.30.1 \
+            dir /src/.gitleaks-src --redact --no-banner
+          rm -rf .gitleaks-src
+      - name: trivy fs SCA scan on agent (SEC01)
+        working-directory: .
+        run: |
+          docker run --rm -v "$PWD:/src:ro" aquasec/trivy:0.75.0 fs \
+            --severity CRITICAL --ignore-unfixed --exit-code 1 /src/agent
+
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: agent/go.mod
           cache-dependency-path: agent/go.mod
@@ -36,14 +58,15 @@ jobs:
         run: go test -race -count=1 ./...
 
   build:
-    needs: test
+    needs: [security, test]
     runs-on: ubuntu-latest
     strategy:
       matrix:
         arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: agent/go.mod
           cache-dependency-path: agent/go.mod
@@ -56,7 +79,7 @@ jobs:
         run: |
           go build -trimpath -ldflags "-s -w -X main.version=${VERSION#agent-}" -o "dist/xgpu-agent-linux-${GOARCH}" ./cmd/xgpu-agent
           cd dist && sha256sum "xgpu-agent-linux-${GOARCH}" > "xgpu-agent-linux-${GOARCH}.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: xgpu-agent-linux-${{ matrix.arch }}
           path: agent/dist/
@@ -68,7 +91,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
