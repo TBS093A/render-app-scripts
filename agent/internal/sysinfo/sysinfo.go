@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -112,26 +111,6 @@ func MemInfo(text string) (total, available int64) {
 	return total, available
 }
 
-func memory() (total, available int64) {
-	data, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0, 0
-	}
-	return MemInfo(string(data))
-}
-
-func cpuModel() string {
-	data, err := os.ReadFile("/proc/cpuinfo")
-	if err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			if key, value, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(key) == "model name" {
-				return strings.TrimSpace(value)
-			}
-		}
-	}
-	return runtime.GOARCH
-}
-
 // Inventory is the hardware for PUT /self.
 func Inventory() (gpus []map[string]any, cpu map[string]any, ram string) {
 	gpus = []map[string]any{} // [] rather than null: no GPU
@@ -152,12 +131,13 @@ func Inventory() (gpus []map[string]any, cpu map[string]any, ram string) {
 // HostFacts are what the container policy is derived from (slot limits, GPU access, user).
 func HostFacts() sandbox.HostFacts {
 	total, _ := memory()
+	euid, egid := hostIDs()
 	return sandbox.HostFacts{
 		CPUs:     runtime.NumCPU(), // honours the CPU affinity mask
 		MemoryMB: int(total / 1024),
 		GPUCount: len(GPUs()),
-		EUID:     os.Geteuid(),
-		EGID:     os.Getegid(),
+		EUID:     euid,
+		EGID:     egid,
 	}
 }
 
@@ -186,11 +166,10 @@ func CPUTimes(text string) (busy, total uint64) {
 }
 
 func (m *Metrics) cpuPercent() float64 {
-	data, err := os.ReadFile("/proc/stat")
-	if err != nil {
+	busy, all, ok := readCPUTimes()
+	if !ok {
 		return 0
 	}
-	busy, all := CPUTimes(string(data))
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	percent := 0.0

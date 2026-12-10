@@ -1,0 +1,249 @@
+package runner
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
+)
+
+// Native runs workload commands directly on the host OS (Windows or Linux) without Docker.
+// Container mount paths (e.g. /work) in command arguments and environment variables are rewritten
+// to their real host directories, and executables (blender, ffmpeg, python3/python, etc.) are
+// resolved through operator-configured NativeTools overrides or PATH.
+type Native struct {
+	Policy      sandbox.Policy
+	Tools       map[string]string
+	StopTimeout time.Duration
+	LookPath    func(file string) (string, error)
+}
+
+// NewNative constructs a Native host process runner (no Docker required).
+func NewNative(policy sandbox.Policy, tools map[string]string) *Native {
+	normalized := make(map[string]string, len(tools))
+	for k, v := range tools {
+		normalized[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
+	}
+	return &Native{
+		Policy:      policy,
+		Tools:       normalized,
+		StopTimeout: 10 * time.Second,
+		LookPath:    exec.LookPath,
+	}
+}
+
+// ContainerUser returns nil because native processes always run as the agent's OS user.
+func (n *Native) ContainerUser() *sandbox.User { return nil }
+
+// CleanupOrphans is a no-op for the native runner; child processes are stopped cleanly on Shutdown.
+func (n *Native) CleanupOrphans(_ context.Context) {}
+
+// Start launches the workload natively on the host without Docker.
+func (n *Native) Start(_ context.Context, spec sandbox.Spec) (Handle, error) {
+	if len(spec.Command) == 0 {
+		return nil, errors.New("native runner: empty command")
+	}
+	res, err := n.Policy.ResolveSpecResources(spec)
+	if err != nil {
+		return nil, err
+	}
+
+	mounts := sortedMounts(spec.Mounts)
+	exe, err := n.resolveExecutable(spec.Command[0], mounts)
+	if err != nil {
+		return nil, err
+	}
+	args := make([]string, 0, len(spec.Command)-1)
+	for _, arg := range spec.Command[1:] {
+		args = append(args, rewriteMountPath(arg, mounts))
+	}
+
+	slog.Info("starting native process", "exe", exe, "args", strings.Join(args, " "))
+	cmd := exec.Command(exe, args...)
+	if len(mounts) > 0 {
+		// Use the shortest container mount (typically /work) as the process working directory.
+		cmd.Dir = mounts[len(mounts)-1].Host
+	}
+	cmd.Env = buildNativeEnv(os.Environ(), spec.Env, mounts, spec.GPUUUIDs, res.GPUs)
+
+	reader, writer := io.Pipe()
+	cmd.Stdout = writer
+	cmd.Stderr = writer
+	if err := cmd.Start(); err != nil {
+		_ = writer.Close()
+		_ = reader.Close()
+		return nil, err
+	}
+	h := &nativeHandle{
+		stopTimeout: n.StopTimeout,
+		cmd:         cmd,
+		lines:       make(chan string, 256),
+		done:        make(chan struct{}),
+	}
+	go func() {
+		err := cmd.Wait()
+		h.code = exitCode(err)
+		_ = writer.Close()
+		close(h.done)
+	}()
+	go h.read(reader)
+	return h, nil
+}
+
+func (n *Native) resolveExecutable(raw string, mounts []sandbox.Mount) (string, error) {
+	rewritten := rewriteMountPath(raw, mounts)
+	if rewritten != raw {
+		return rewritten, nil
+	}
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(raw), ".exe"))
+	if custom, ok := n.Tools[base]; ok && custom != "" {
+		return custom, nil
+	}
+	// Map python3 <-> python seamlessly when configured under the alias.
+	if base == "python3" {
+		if custom, ok := n.Tools["python"]; ok && custom != "" {
+			return custom, nil
+		}
+	}
+	look := n.LookPath
+	if look == nil {
+		look = exec.LookPath
+	}
+	if found, err := look(raw); err == nil {
+		return found, nil
+	}
+	if base == "python3" {
+		if found, err := look("python"); err == nil {
+			return found, nil
+		}
+	}
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(raw), ".exe") {
+		if found, err := look(raw + ".exe"); err == nil {
+			return found, nil
+		}
+	}
+	return "", fmt.Errorf("native runner: executable %q not found in PATH or XGPU_NATIVE_TOOLS", raw)
+}
+
+func sortedMounts(mounts []sandbox.Mount) []sandbox.Mount {
+	cp := make([]sandbox.Mount, len(mounts))
+	copy(cp, mounts)
+	// Longest container prefix first so /work/output matches before /work.
+	sort.Slice(cp, func(i, j int) bool {
+		return len(cp[i].Container) > len(cp[j].Container)
+	})
+	return cp
+}
+
+func rewriteMountPath(value string, mounts []sandbox.Mount) string {
+	for _, m := range mounts {
+		prefix := strings.TrimRight(m.Container, "/")
+		if prefix == "" {
+			continue
+		}
+		if value == prefix {
+			return m.Host
+		}
+		if strings.HasPrefix(value, prefix+"/") {
+			rel := strings.TrimPrefix(value, prefix+"/")
+			return filepath.Join(m.Host, filepath.FromSlash(rel))
+		}
+		// Handle flags like --output=/work/out.png
+		if idx := strings.Index(value, "="+prefix); idx >= 0 {
+			after := value[idx+1+len(prefix):]
+			if after == "" || strings.HasPrefix(after, "/") {
+				rel := strings.TrimPrefix(after, "/")
+				target := m.Host
+				if rel != "" {
+					target = filepath.Join(m.Host, filepath.FromSlash(rel))
+				}
+				return value[:idx+1] + target
+			}
+		}
+	}
+	return value
+}
+
+func buildNativeEnv(base []string, overrides map[string]string, mounts []sandbox.Mount, gpuUUIDs []string, gpuPolicy string) []string {
+	env := make([]string, 0, len(base)+len(overrides)+2)
+	env = append(env, base...)
+	keys := make([]string, 0, len(overrides))
+	for k := range overrides {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		env = append(env, k+"="+rewriteMountPath(overrides[k], mounts))
+	}
+	if len(gpuUUIDs) > 0 {
+		joined := strings.Join(gpuUUIDs, ",")
+		env = append(env, "CUDA_VISIBLE_DEVICES="+joined, "NVIDIA_VISIBLE_DEVICES="+joined)
+	} else if strings.HasPrefix(gpuPolicy, "device=") {
+		ids := strings.TrimPrefix(gpuPolicy, "device=")
+		env = append(env, "CUDA_VISIBLE_DEVICES="+ids, "NVIDIA_VISIBLE_DEVICES="+ids)
+	}
+	return env
+}
+
+type nativeHandle struct {
+	stopTimeout time.Duration
+	cmd         *exec.Cmd
+	lines       chan string
+	done        chan struct{}
+	code        int
+	stopOnce    sync.Once
+}
+
+func (h *nativeHandle) read(r io.Reader) {
+	defer close(h.lines)
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64<<10), 1<<20)
+	for scanner.Scan() {
+		h.lines <- strings.TrimRight(scanner.Text(), "\r")
+	}
+	_, _ = io.Copy(io.Discard, r)
+}
+
+func (h *nativeHandle) Lines() <-chan string { return h.lines }
+
+func (h *nativeHandle) Wait() int {
+	<-h.done
+	return h.code
+}
+
+func (h *nativeHandle) Stop() {
+	h.stopOnce.Do(func() {
+		select {
+		case <-h.done:
+			return
+		default:
+		}
+		if h.cmd.Process != nil {
+			_ = h.cmd.Process.Signal(os.Interrupt)
+		}
+		timeout := h.stopTimeout
+		if timeout <= 0 {
+			timeout = 5 * time.Second
+		}
+		select {
+		case <-h.done:
+		case <-time.After(timeout):
+			if h.cmd.Process != nil {
+				_ = h.cmd.Process.Kill()
+			}
+			<-h.done
+		}
+	})
+}

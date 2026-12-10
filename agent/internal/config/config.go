@@ -24,6 +24,9 @@ type Config struct {
 	WorkDir      string
 	LogFlush     time.Duration
 	KeepWorkDirs bool
+	// execution mode: docker (containers, default for VPS/K8s) | native (direct host process, no Docker) | auto
+	Runner      string
+	NativeTools map[string]string
 	// container sandbox (see sandbox.Policy)
 	Docker           string
 	GPUs             string // auto | none | all | value of --gpus, e.g. "device=0"
@@ -78,6 +81,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		WorkDir:          get("XGPU_WORK_DIR", "/var/lib/xgpu-agent"),
 		LogFlush:         r.seconds("XGPU_LOG_FLUSH_SECONDS", 1, 0.05),
 		KeepWorkDirs:     boolean(getenv("XGPU_KEEP_WORK_DIRS"), false),
+		Runner:           strings.ToLower(get("XGPU_RUNNER", "docker")),
 		Docker:           get("XGPU_DOCKER_BIN", "docker"),
 		GPUs:             get("XGPU_GPUS", "auto"),
 		ContainerUser:    get("XGPU_CONTAINER_USER", "auto"),
@@ -103,6 +107,9 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	if c.ServerToken == "" {
 		return Config{}, errorf("XGPU_SERVER_TOKEN is required (the token returned by POST /servers)")
 	}
+	if c.Runner != "docker" && c.Runner != "native" && c.Runner != "auto" {
+		return Config{}, errorf("XGPU_RUNNER must be docker, native, or auto, got %q", c.Runner)
+	}
 	if c.Address != "" && !address.MatchString(c.Address) {
 		return Config{}, errorf("XGPU_ADDRESS must be an IP address or a host name, got %q", c.Address)
 	}
@@ -111,6 +118,11 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	c.Labels = labels
+	nativeTools, err := parseLabels(getenv("XGPU_NATIVE_TOOLS"))
+	if err != nil {
+		return Config{}, errorf("XGPU_NATIVE_TOOLS: %v", err)
+	}
+	c.NativeTools = nativeTools
 	extra, err := splitArgs(getenv("XGPU_DOCKER_EXTRA_ARGS"))
 	if err != nil {
 		return Config{}, err

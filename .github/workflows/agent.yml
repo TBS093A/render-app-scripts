@@ -62,7 +62,16 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        arch: [amd64, arm64]
+        include:
+          - goos: linux
+            arch: amd64
+            ext: ""
+          - goos: linux
+            arch: arm64
+            ext: ""
+          - goos: windows
+            arch: amd64
+            ext: ".exe"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
@@ -73,15 +82,17 @@ jobs:
       - name: static binary
         env:
           CGO_ENABLED: "0"
-          GOOS: linux
+          GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.arch }}
+          EXT: ${{ matrix.ext }}
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
         run: |
-          go build -trimpath -ldflags "-s -w -X main.version=${VERSION#agent-}" -o "dist/xgpu-agent-linux-${GOARCH}" ./cmd/xgpu-agent
-          cd dist && sha256sum "xgpu-agent-linux-${GOARCH}" > "xgpu-agent-linux-${GOARCH}.sha256"
+          BIN="xgpu-agent-${GOOS}-${GOARCH}${EXT}"
+          go build -trimpath -ldflags "-s -w -X main.version=${VERSION#agent-}" -o "dist/${BIN}" ./cmd/xgpu-agent
+          cd dist && sha256sum "${BIN}" > "${BIN}.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: xgpu-agent-linux-${{ matrix.arch }}
+          name: xgpu-agent-${{ matrix.goos }}-${{ matrix.arch }}
           path: agent/dist/
 
   release:
