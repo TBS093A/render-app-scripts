@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -42,6 +43,21 @@ func logLevel(name string) slog.Level {
 	return level
 }
 
+func selectRunner(cfg config.Config, policy sandbox.Policy) (runner.Runner, string) {
+	mode := cfg.Runner
+	if mode == "auto" {
+		if _, err := exec.LookPath(cfg.Docker); err == nil {
+			mode = "docker"
+		} else {
+			mode = "native"
+		}
+	}
+	if mode == "native" {
+		return runner.NewNative(policy, cfg.NativeTools), "native"
+	}
+	return runner.NewDocker(policy, cfg.Docker), "docker"
+}
+
 func run() int {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel(os.Getenv("XGPU_LOG_LEVEL"))})))
 	cfg, err := config.FromEnv(os.Getenv)
@@ -58,7 +74,8 @@ func run() int {
 	if gpus == "" {
 		gpus = "none"
 	}
-	slog.Info("xgpu-agent "+version, "user", policy.User, "gpus", gpus, "network", policy.Network,
+	execRunner, runnerMode := selectRunner(cfg, policy)
+	slog.Info("xgpu-agent "+version, "runner", runnerMode, "user", policy.User, "gpus", gpus, "network", policy.Network,
 		"read_only", policy.ReadOnly, "host_cpus", policy.HostCPUs, "host_memory_mb", policy.HostMemoryMB)
 	if err := os.MkdirAll(cfg.WorkDir, 0o750); err != nil {
 		fmt.Fprintln(os.Stderr, "xgpu-agent:", err)
@@ -69,7 +86,7 @@ func run() int {
 	defer stop()
 	client := protocol.NewClient(cfg.BackendURL, cfg.ServerToken, 60*time.Second)
 	metrics := &sysinfo.Metrics{}
-	a := agent.New(cfg, client, runner.NewDocker(policy, cfg.Docker), transfer.NewHTTP(), sysinfo.Inventory, metrics.Collect)
+	a := agent.New(cfg, client, execRunner, transfer.NewHTTP(), sysinfo.Inventory, metrics.Collect)
 	if err := a.Run(ctx); err != nil {
 		slog.Error(err.Error() + ": check XGPU_SERVER_TOKEN")
 		return 2
