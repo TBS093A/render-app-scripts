@@ -140,6 +140,14 @@ func TestCPUTaskAsksForAContainerWithoutGPU(t *testing.T) {
 	}
 }
 
+func TestEveryAttemptKnowsItsWorkRoot(t *testing.T) {
+	h := newHarness(t, &fakeRunner{script: blender(0)})
+	h.run(t, assignmentWith(t, nil))
+	if root := h.runner.started()[0].spec.Env["XGPU_WORK_ROOT"]; root != protocol.ContainerWorkRoot {
+		t.Fatalf("XGPU_WORK_ROOT = %q", root)
+	}
+}
+
 func TestDeclaredSecretsReachTheContainerAsEnvironmentAndNeverItsCommandLine(t *testing.T) {
 	h := newHarness(t, &fakeRunner{script: blender(0)})
 	h.backend.secrets = map[string]protocol.Secret{"hf-token": {Version: 2, Kind: "token", Value: "s3cr3t"}}
