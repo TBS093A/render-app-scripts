@@ -16,7 +16,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
 )
 
 // HTTPStatusError is returned when object storage rejects a request with HTTP >= 300.

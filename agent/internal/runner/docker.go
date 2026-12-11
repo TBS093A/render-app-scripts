@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
+	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 )
 
 // Handle is a started container.

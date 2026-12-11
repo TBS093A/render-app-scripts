@@ -1,6 +1,6 @@
 // Package protocol is agent protocol v1: the only package that knows the backend's wire format.
 //
-// It mirrors application_v2/xgpu/agent/api.py (render-app-backend):
+// It mirrors application_v2/xgpu/agent/api.py (xgpu-backend):
 //
 //	PUT  /agent/v1/self                     resources, capabilities, site, labels
 //	POST /agent/v1/heartbeat                renews leases; returns new assignments and attempts to stop

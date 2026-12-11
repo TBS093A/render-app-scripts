@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/attempt"
-	"github.com/TBS093A/render-app-scripts/agent/internal/config"
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/attempt"
+	"github.com/TBS093A/xgpu-agent/agent/internal/config"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
 )
 
 const blenderAssignment = `{

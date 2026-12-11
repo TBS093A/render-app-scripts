@@ -12,15 +12,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/attempt"
-	"github.com/TBS093A/render-app-scripts/agent/internal/config"
-	"github.com/TBS093A/render-app-scripts/agent/internal/progress"
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
-	"github.com/TBS093A/render-app-scripts/agent/internal/relay"
-	"github.com/TBS093A/render-app-scripts/agent/internal/runner"
-	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
-	"github.com/TBS093A/render-app-scripts/agent/internal/transfer"
-	"github.com/TBS093A/render-app-scripts/agent/internal/workspace"
+	"github.com/TBS093A/xgpu-agent/agent/internal/attempt"
+	"github.com/TBS093A/xgpu-agent/agent/internal/config"
+	"github.com/TBS093A/xgpu-agent/agent/internal/progress"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/relay"
+	"github.com/TBS093A/xgpu-agent/agent/internal/runner"
+	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
+	"github.com/TBS093A/xgpu-agent/agent/internal/transfer"
+	"github.com/TBS093A/xgpu-agent/agent/internal/workspace"
 )
 
 // Backend is the protocol client as the agent uses it (tests use a fake).

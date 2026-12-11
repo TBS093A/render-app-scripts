@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
+	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 )
 
 // GPU as nvidia-smi reports it. Memory is MiB: the scheduler filters on it; UUID identifies the card.

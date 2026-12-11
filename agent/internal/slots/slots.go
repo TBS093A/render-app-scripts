@@ -5,7 +5,7 @@ package slots
 import (
 	"slices"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
 )
 
 type Decision struct {

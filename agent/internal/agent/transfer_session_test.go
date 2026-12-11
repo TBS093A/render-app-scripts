@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
-	"github.com/TBS093A/render-app-scripts/agent/internal/transfer"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/transfer"
 )
 
 type expiringTransfer struct {

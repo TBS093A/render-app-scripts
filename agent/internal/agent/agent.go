@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/config"
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
-	"github.com/TBS093A/render-app-scripts/agent/internal/runner"
-	"github.com/TBS093A/render-app-scripts/agent/internal/slots"
-	"github.com/TBS093A/render-app-scripts/agent/internal/transfer"
+	"github.com/TBS093A/xgpu-agent/agent/internal/config"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/runner"
+	"github.com/TBS093A/xgpu-agent/agent/internal/slots"
+	"github.com/TBS093A/xgpu-agent/agent/internal/transfer"
 )
 
 // Inventory is the hardware for PUT /self.

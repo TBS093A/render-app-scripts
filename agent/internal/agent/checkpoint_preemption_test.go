@@ -5,9 +5,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/attempt"
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
-	"github.com/TBS093A/render-app-scripts/agent/internal/workspace"
+	"github.com/TBS093A/xgpu-agent/agent/internal/attempt"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/workspace"
 )
 
 func TestHeartbeatCheckpointDirectiveFlushesSyncDirsManifestLastAndReportsCheckpointSaved(t *testing.T) {
