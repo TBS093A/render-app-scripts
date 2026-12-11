@@ -76,6 +76,13 @@ func run() int {
 		gpus = "none"
 	}
 	execRunner, runnerMode := selectRunner(cfg, policy)
+	if native, ok := execRunner.(*runner.Native); ok {
+		kept, missing := native.SupportedCapabilities(cfg.Capabilities)
+		for capability, reason := range missing {
+			slog.Warn("capability not offered: its host tool is missing", "capability", capability, "reason", reason)
+		}
+		cfg.Capabilities = kept
+	}
 	slog.Info("xgpu-agent "+version, "runner", runnerMode, "user", policy.User, "gpus", gpus, "network", policy.Network,
 		"read_only", policy.ReadOnly, "host_cpus", policy.HostCPUs, "host_memory_mb", policy.HostMemoryMB)
 	if err := os.MkdirAll(cfg.WorkDir, 0o750); err != nil {

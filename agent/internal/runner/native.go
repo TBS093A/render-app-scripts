@@ -117,9 +117,18 @@ func (n *Native) resolveExecutable(raw string, mounts []sandbox.Mount) (string, 
 			return custom, nil
 		}
 	}
-	look := n.LookPath
-	if look == nil {
-		look = exec.LookPath
+	pathLook := n.LookPath
+	if pathLook == nil {
+		pathLook = exec.LookPath
+	}
+	storeAlias := false
+	look := func(name string) (string, error) {
+		found, err := pathLook(name)
+		if err == nil && isStoreAppAlias(found) {
+			storeAlias = true
+			return "", errors.New("Microsoft Store app alias")
+		}
+		return found, err
 	}
 	if found, err := look(raw); err == nil {
 		return found, nil
@@ -134,7 +143,51 @@ func (n *Native) resolveExecutable(raw string, mounts []sandbox.Mount) (string, 
 			return found, nil
 		}
 	}
+	if storeAlias {
+		return "", fmt.Errorf("native runner: %q is only the Microsoft Store app alias (WindowsApps), not an installed program: install it or set its path in XGPU_NATIVE_TOOLS", raw)
+	}
 	return "", fmt.Errorf("native runner: executable %q not found in PATH or XGPU_NATIVE_TOOLS", raw)
+}
+
+// isStoreAppAlias reports a Windows "App execution alias" (…\Microsoft\WindowsApps\python.exe):
+// a stub that opens the Microsoft Store and exits 9009 instead of running the program.
+func isStoreAppAlias(path string) bool {
+	normalized := strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
+	return strings.Contains(normalized, "/microsoft/windowsapps/")
+}
+
+// nativeToolOf names the host program a workload's command starts with when it runs natively.
+// Workloads not listed run without a host tool the agent can check up front.
+var nativeToolOf = map[string]string{
+	"blender-render":    "blender",
+	"blender-synthetic": "blender",
+	"gltf-preview":      "blender",
+	"video-encode":      "ffmpeg",
+	"batch-inference":   "python",
+	"inference-server":  "python",
+	"image-generation":  "python",
+	"lora-finetune":     "python",
+	"pytorch-ddp":       "python",
+}
+
+// SupportedCapabilities keeps the capabilities whose host tool resolves, so the scheduler does not
+// send this node work that would fail at once ("python" not installed, only a Store alias, ...).
+// The dropped ones are returned so the agent can say why.
+func (n *Native) SupportedCapabilities(capabilities []string) (kept []string, missing map[string]string) {
+	missing = map[string]string{}
+	for _, capability := range capabilities {
+		tool, needsTool := nativeToolOf[capability]
+		if !needsTool {
+			kept = append(kept, capability)
+			continue
+		}
+		if _, err := n.resolveExecutable(tool, nil); err != nil {
+			missing[capability] = err.Error()
+			continue
+		}
+		kept = append(kept, capability)
+	}
+	return kept, missing
 }
 
 func sortedMounts(mounts []sandbox.Mount) []sandbox.Mount {
