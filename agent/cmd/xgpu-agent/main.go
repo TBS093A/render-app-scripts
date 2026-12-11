@@ -97,6 +97,7 @@ func run() int {
 	client := protocol.NewClient(cfg.BackendURL, cfg.ServerToken, 60*time.Second)
 	metrics := &sysinfo.Metrics{}
 	a := agent.New(cfg, client, execRunner, transfer.NewHTTP(), sysinfo.Inventory, metrics.Collect)
+	a.Version, a.RunnerMode = version, runnerMode
 	if err := a.Run(ctx); err != nil {
 		slog.Error(err.Error() + ": check XGPU_SERVER_TOKEN")
 		return 2

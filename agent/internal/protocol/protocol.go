@@ -350,6 +350,10 @@ type SelfPayload struct {
 	Site         *string           `json:"site"`
 	Labels       map[string]string `json:"labels"`
 	Address      *string           `json:"address"`
+	// AgentVersion (the release, e.g. 0.5.0) and Runner (docker | native) say what runs on the
+	// node, so operators see an agent that was not updated.
+	AgentVersion string `json:"agent_version,omitempty"`
+	Runner       string `json:"runner,omitempty"`
 }
 
 type heartbeatPayload struct {

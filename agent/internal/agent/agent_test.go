@@ -17,6 +17,7 @@ func newAgent(h *harness) *Agent {
 		return []map[string]any{{"name": "RTX", "memory": 24000}}, map[string]any{"logical_cores": 8}, "32.0GB"
 	}
 	a := New(h.config, h.backend, h.runner, h.transfer, inventory, func(int) map[string]any { return nil })
+	a.Version, a.RunnerMode = "0.9.1", "native"
 	return a
 }
 
@@ -85,6 +86,9 @@ func TestAgentRegistersRunsAssignmentsWithinTasksLimitAndCancels(t *testing.T) {
 
 	if p := h.backend.selfs[0]; !slices.Equal(p.Capabilities, []string{"blender-render"}) || p.GPU[0]["memory"] != 24000 {
 		t.Fatalf("self %+v", p)
+	}
+	if p := h.backend.selfs[0]; p.AgentVersion != "0.9.1" || p.Runner != "native" {
+		t.Fatalf("registration reports the agent's version and runner: %+v", p)
 	}
 	if !h.runner.cleaned {
 		t.Fatal("orphans were not cleaned up")
