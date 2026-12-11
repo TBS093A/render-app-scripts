@@ -98,3 +98,27 @@ func TestPutSendsTheFile(t *testing.T) {
 		t.Fatalf("%q %v", body, err)
 	}
 }
+
+func TestARenameBlockedForAMomentIsRetried(t *testing.T) {
+	calls := 0
+	rename = func(string, string) error {
+		calls++
+		if calls < 3 {
+			return &os.LinkError{Op: "rename", Err: os.ErrPermission} // a scanner holds the file
+		}
+		return nil
+	}
+	t.Cleanup(func() { rename = os.Rename })
+	if err := renameSettled(context.Background(), "a.part", "a", 5, 0); err != nil || calls != 3 {
+		t.Fatalf("err %v after %d calls", err, calls)
+	}
+}
+
+func TestARenameStillBlockedGivesUp(t *testing.T) {
+	calls := 0
+	rename = func(string, string) error { calls++; return os.ErrPermission }
+	t.Cleanup(func() { rename = os.Rename })
+	if err := renameSettled(context.Background(), "a.part", "a", 4, 0); err == nil || calls != 4 {
+		t.Fatalf("err %v after %d calls", err, calls)
+	}
+}
