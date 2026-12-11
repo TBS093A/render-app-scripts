@@ -234,6 +234,9 @@ type fakeBackend struct {
 	tasksLimit int
 	queued     []protocol.Request // requests of an endpoint replica
 	answers    []protocol.Answer
+	chunks     []protocol.Chunk
+	secrets    map[string]protocol.Secret // what POST /attempts/{id}/secrets resolves
+	secretErr  error
 }
 
 func newBackend() *fakeBackend { return &fakeBackend{tasksLimit: 1} }
@@ -284,6 +287,19 @@ func (b *fakeBackend) SendAnswers(_ context.Context, _ int64, answers []protocol
 	defer b.mu.Unlock()
 	b.answers = append(b.answers, answers...)
 	return nil
+}
+
+func (b *fakeBackend) SendChunk(_ context.Context, _ int64, chunk protocol.Chunk) (protocol.ChunkResponse, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.chunks = append(b.chunks, chunk)
+	return protocol.ChunkResponse{Accepted: true}, nil
+}
+
+func (b *fakeBackend) ResolveSecrets(_ context.Context, _ int64) (map[string]protocol.Secret, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.secrets, b.secretErr
 }
 
 func (b *fakeBackend) RefreshTransfer(_ context.Context, attemptID int64) (protocol.TransferCredentials, error) {

@@ -7,6 +7,11 @@
 // with <id>.json in the responses folder ({"output": ...} or {"error": "..."}), which the agent
 // sends back and deletes. At most Limit requests wait in the folder at a time, so the other
 // replicas of a busy endpoint get the rest.
+//
+// A streaming request is answered token by token as well: the container appends JSON lines
+// ({"tokens": [...], "done": bool, "error": "..."}) to <id>.chunks.jsonl in the responses folder
+// and the agent sends each complete line on (stream.go). A request whose client went away gets an
+// <id>.cancel marker in the requests folder, which the container checks between tokens.
 package relay
 
 import (
@@ -19,6 +24,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
@@ -35,6 +41,7 @@ const (
 type Backend interface {
 	ClaimRequests(ctx context.Context, attemptID int64, limit int, wait time.Duration) (protocol.ClaimResponse, error)
 	SendAnswers(ctx context.Context, attemptID int64, answers []protocol.Answer) error
+	SendChunk(ctx context.Context, attemptID int64, chunk protocol.Chunk) (protocol.ChunkResponse, error)
 }
 
 type Relay struct {
@@ -46,6 +53,9 @@ type Relay struct {
 	Wait         time.Duration
 	Poll         time.Duration
 	Retry        time.Duration
+
+	streamMu sync.Mutex
+	streams  map[string]streamState // per <id>.chunks.jsonl path
 }
 
 func New(backend Backend, attemptID int64, requestsDir, responsesDir string) *Relay {
@@ -66,10 +76,12 @@ func (r *Relay) Prepare() error {
 // Run claims and answers until ctx ends (the container ended). A backend saying stop ends the
 // claiming only. It returns early only on an auth error.
 func (r *Relay) Run(ctx context.Context) error {
-	errs := make(chan error, 2)
-	go func() { errs <- r.claim(ctx) }()
-	go func() { errs <- r.answer(ctx) }()
-	for range 2 {
+	loops := []func(context.Context) error{r.claim, r.answer, r.stream}
+	errs := make(chan error, len(loops))
+	for _, loop := range loops {
+		go func() { errs <- loop(ctx) }()
+	}
+	for range loops {
 		if err := <-errs; err != nil {
 			return err
 		}
@@ -128,6 +140,7 @@ func (r *Relay) claim(ctx context.Context) error {
 		for _, req := range resp.Requests {
 			r.WriteRequest(req)
 		}
+		r.Cancel(resp.CancelledRequestIDs)
 		if resp.Stop {
 			return nil
 		}
@@ -201,6 +214,9 @@ func (r *Relay) answer(ctx context.Context) error {
 		if len(found) == 0 {
 			sleep(ctx, r.Poll)
 			continue
+		}
+		if _, err := r.FlushStreams(ctx); err != nil { // the tokens before the final answer
+			return err
 		}
 		answers := make([]protocol.Answer, len(found))
 		for i, f := range found {

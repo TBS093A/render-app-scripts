@@ -76,7 +76,7 @@ func (n *Native) Start(_ context.Context, spec sandbox.Spec) (Handle, error) {
 		// Use the shortest container mount (typically /work) as the process working directory.
 		cmd.Dir = mounts[len(mounts)-1].Host
 	}
-	cmd.Env = buildNativeEnv(os.Environ(), spec.Env, mounts, spec.GPUUUIDs, res.GPUs)
+	cmd.Env = buildNativeEnv(os.Environ(), spec.AllEnv(), mounts, spec.GPUUUIDs, res.GPUs)
 
 	reader, writer := io.Pipe()
 	cmd.Stdout = writer

@@ -140,6 +140,49 @@ func TestCPUTaskAsksForAContainerWithoutGPU(t *testing.T) {
 	}
 }
 
+func TestDeclaredSecretsReachTheContainerAsEnvironmentAndNeverItsCommandLine(t *testing.T) {
+	h := newHarness(t, &fakeRunner{script: blender(0)})
+	h.backend.secrets = map[string]protocol.Secret{"hf-token": {Version: 2, Kind: "token", Value: "s3cr3t"}}
+	if phase := h.run(t, assignmentWith(t, map[string]any{"secret_refs": []string{"hf-token"}})); phase != attempt.Succeeded {
+		t.Fatalf("phase %s", phase)
+	}
+	spec := h.runner.started()[0].spec
+	if spec.SecretEnv["HF_TOKEN"] != "s3cr3t" || spec.Env["HF_TOKEN"] != "" {
+		t.Fatalf("secret env %v / env %v", spec.SecretEnv, spec.Env)
+	}
+	for _, e := range h.backend.allEvents() {
+		for _, line := range e.event.LogLines {
+			if strings.Contains(line, "s3cr3t") {
+				t.Fatal("a secret value was reported")
+			}
+		}
+	}
+}
+
+func TestAnUnresolvableSecretFailsTheAttemptBeforeTheContainer(t *testing.T) {
+	cases := map[string]func(*fakeBackend){
+		"backend error": func(b *fakeBackend) { b.secretErr = &protocol.Error{Status: 404, Message: "secret gone"} },
+		"missing":       func(b *fakeBackend) { b.secrets = map[string]protocol.Secret{} },
+		"reserved name": func(b *fakeBackend) { b.secrets = map[string]protocol.Secret{"xgpu-rank": {Value: "9"}} },
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, runnerOf(script{}))
+			setup(h.backend)
+			ref := "hf-token"
+			if name == "reserved name" {
+				ref = "xgpu-rank"
+			}
+			if phase := h.run(t, assignmentWith(t, map[string]any{"secret_refs": []string{ref}})); phase != attempt.Failed {
+				t.Fatalf("phase %s", phase)
+			}
+			if len(h.runner.started()) != 0 {
+				t.Fatal("a container started without its secrets")
+			}
+		})
+	}
+}
+
 func TestProgressIsBatchedAboutOncePerFlushInterval(t *testing.T) {
 	h := newHarness(t, &fakeRunner{script: blender(20 * time.Millisecond)}) // 8 lines, ~0.16 s
 	h.run(t, assignmentWith(t, nil))
