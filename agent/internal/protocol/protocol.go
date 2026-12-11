@@ -17,8 +17,11 @@
 package protocol
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"sort"
+	"strings"
 )
 
 const (
@@ -121,6 +124,33 @@ type Assignment struct {
 	LogUpload               string            `json:"-"` // presigned PUT for the full container log
 	Network                 *Network          `json:"network"`
 	Relay                   *Relay            `json:"relay"`
+	Traceparent             string            `json:"traceparent,omitempty"`
+}
+
+// ChildTraceparent derives a W3C traceparent with a fresh 8-byte span ID preserving the parent's trace ID and flags.
+// Returns "" if parent is empty or not a valid W3C traceparent.
+func ChildTraceparent(parent string) string {
+	parts := strings.Split(strings.ToLower(strings.TrimSpace(parent)), "-")
+	if len(parts) != 4 || len(parts[0]) != 2 || len(parts[1]) != 32 || len(parts[2]) != 16 || len(parts[3]) != 2 {
+		return ""
+	}
+	if parts[0] == "ff" || parts[1] == strings.Repeat("0", 32) || parts[2] == strings.Repeat("0", 16) {
+		return ""
+	}
+	for _, p := range parts {
+		if _, err := hex.DecodeString(p); err != nil {
+			return ""
+		}
+	}
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return ""
+	}
+	spanID := hex.EncodeToString(raw[:])
+	if spanID == strings.Repeat("0", 16) {
+		spanID = "0000000000000001"
+	}
+	return "00-" + parts[1] + "-" + spanID + "-" + parts[3]
 }
 
 // TransferCredentials is the response of POST /attempts/{id}/transfer-refresh (T01).
