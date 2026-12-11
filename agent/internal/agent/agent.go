@@ -40,6 +40,10 @@ type Agent struct {
 	fatal      error
 	wake       chan struct{}
 	interval   time.Duration
+
+	// Version and RunnerMode are reported on registration (PUT /self).
+	Version    string
+	RunnerMode string
 }
 
 func New(c config.Config, backend Backend, r runner.Runner, t transfer.Transfer, inventory Inventory, metrics func(int) map[string]any) *Agent {
@@ -73,6 +77,8 @@ func (a *Agent) Register(ctx context.Context) (protocol.SelfResponse, error) {
 		Site:         optional(a.config.Site),
 		Labels:       labels,
 		Address:      optional(a.config.Address),
+		AgentVersion: a.Version,
+		Runner:       a.RunnerMode,
 	})
 	if err != nil {
 		return result, err
