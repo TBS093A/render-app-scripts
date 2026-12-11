@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/TBS093A/xgpu-agent/agent/internal/config"
+	"github.com/TBS093A/xgpu-agent/agent/internal/pyenv"
 )
 
 const (
@@ -56,6 +57,8 @@ type Spec struct {
 	ShmSize  string // /dev/shm size (NCCL between the GPUs of a gang rank)
 	ReadOnly *bool  // an internet attempt: a writable root
 	User     *User  // an internet attempt: its image's user
+	// Python: the environment a native runner builds for a command starting with python.
+	Python *pyenv.Runtime
 }
 
 type Resources struct {

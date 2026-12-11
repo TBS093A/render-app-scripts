@@ -166,6 +166,26 @@ docker build -t xgpu-inference:3 images/inference
 Nodes list them in `XGPU_CAPABILITIES` (`...,batch-inference,image-generation,lora-finetune`). A job with `device`
 `CPU` needs no GPU.
 
+### Python of AI jobs on a native node (no Docker)
+
+A native agent (`XGPU_RUNNER=native`, e.g. the desktop app on Windows) has no inference image,
+so it builds what the image would bring. The assignment's `python` names the Python version (the
+job's choice from the backend's `XGPU_PYTHON_VERSIONS`), torch and the packages. The agent runs
+[uv](https://github.com/astral-sh/uv) to install a standalone CPython of that version (never the
+host's python, nor the Windows Store alias), create a venv and install torch, then runs the
+script with that venv's interpreter. Torch comes as CUDA 12.4 wheels when the node may use GPUs and
+`nvidia-smi` is present (they still cover Maxwell, sm_50), otherwise as CPU wheels.
+
+- Venvs live in `<XGPU_WORK_DIR>/python/envs/<py version>-<hash>`, one per distinct runtime. They
+  are kept and reused; delete the folder to rebuild. CPython builds and uv's download cache are
+  next to them.
+- The first job of a runtime downloads a few GB (torch with CUDA). Its output is the attempt's log,
+  and later jobs start at once.
+- uv is the one in `XGPU_NATIVE_TOOLS` (`uv=...`) or PATH, otherwise uv `0.13.14` is downloaded
+  from its GitHub release and checked against a pinned SHA-256.
+- Because the agent builds Python itself, a native node offers the AI workloads
+  (`batch-inference`, `inference-server`, ...) without a host Python.
+
 ### Container sandbox
 
 Attempts run untrusted workloads, so each container gets the same sandbox, built in one place

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TBS093A/xgpu-agent/agent/internal/pyenv"
 	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 )
 
@@ -28,6 +29,9 @@ type Native struct {
 	Tools       map[string]string
 	StopTimeout time.Duration
 	LookPath    func(file string) (string, error)
+	// Python builds the environments of commands that start python and carry a runtime (AI
+	// workloads); nil runs the host's python as it is. See EnablePython.
+	Python *pyenv.Manager
 }
 
 // NewNative constructs a Native host process runner (no Docker required).
@@ -61,45 +65,86 @@ func (n *Native) Start(_ context.Context, spec sandbox.Spec) (Handle, error) {
 	}
 
 	mounts := sortedMounts(spec.Mounts)
-	exe, err := n.resolveExecutable(spec.Command[0], mounts)
-	if err != nil {
-		return nil, err
+	managedPython := n.Python != nil && spec.Python != nil && isPython(spec.Command[0])
+	exe := ""
+	if !managedPython {
+		if exe, err = n.resolveExecutable(spec.Command[0], mounts); err != nil {
+			return nil, err
+		}
 	}
 	args := make([]string, 0, len(spec.Command)-1)
 	for _, arg := range spec.Command[1:] {
 		args = append(args, rewriteMountPath(arg, mounts))
 	}
-
-	slog.Info("starting native process", "exe", exe, "args", strings.Join(args, " "))
-	cmd := exec.Command(exe, args...)
-	if len(mounts) > 0 {
-		// Use the shortest container mount (typically /work) as the process working directory.
-		cmd.Dir = mounts[len(mounts)-1].Host
-	}
-	cmd.Env = buildNativeEnv(os.Environ(), spec.AllEnv(), mounts, spec.GPUUUIDs, res.GPUs)
+	env := buildNativeEnv(os.Environ(), spec.AllEnv(), mounts, spec.GPUUUIDs, res.GPUs)
 
 	reader, writer := io.Pipe()
-	cmd.Stdout = writer
-	cmd.Stderr = writer
-	if err := cmd.Start(); err != nil {
-		_ = writer.Close()
-		_ = reader.Close()
-		return nil, err
-	}
+	ctx, cancel := context.WithCancel(context.Background())
 	h := &nativeHandle{
 		stopTimeout: n.StopTimeout,
-		cmd:         cmd,
+		cancel:      cancel,
 		lines:       make(chan string, 256),
 		done:        make(chan struct{}),
 	}
-	go func() {
-		err := cmd.Wait()
-		h.code = exitCode(err)
+	start := func(exe string) (*exec.Cmd, error) {
+		slog.Info("starting native process", "exe", exe, "args", strings.Join(args, " "))
+		cmd := exec.Command(exe, args...)
+		if len(mounts) > 0 {
+			// Use the shortest container mount (typically /work) as the process working directory.
+			cmd.Dir = mounts[len(mounts)-1].Host
+		}
+		cmd.Env = env
+		cmd.Stdout = writer
+		cmd.Stderr = writer
+		if err := cmd.Start(); err != nil {
+			return nil, err
+		}
+		h.setCmd(cmd)
+		return cmd, nil
+	}
+	finish := func(code int) {
+		h.code = code
 		_ = writer.Close()
+		cancel()
 		close(h.done)
-	}()
+	}
+
+	if !managedPython {
+		cmd, err := start(exe)
+		if err != nil {
+			_ = writer.Close()
+			_ = reader.Close()
+			cancel()
+			return nil, err
+		}
+		go func() { finish(exitCode(cmd.Wait())) }()
+	} else {
+		// Build (or reuse) the job's Python environment first; its output is the attempt's log.
+		go func() {
+			python, err := n.Python.Ensure(ctx, *spec.Python, writer)
+			if err == nil && ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			var cmd *exec.Cmd
+			if err == nil {
+				cmd, err = start(python)
+			}
+			if err != nil {
+				fmt.Fprintf(writer, "xgpu-agent: python environment: %v\n", err)
+				finish(1)
+				return
+			}
+			finish(exitCode(cmd.Wait()))
+		}()
+	}
 	go h.read(reader)
 	return h, nil
+}
+
+// isPython says whether a command starts the Python interpreter (python, python3, python.exe).
+func isPython(executable string) bool {
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(executable), ".exe"))
+	return base == "python" || base == "python3"
 }
 
 func (n *Native) resolveExecutable(raw string, mounts []sandbox.Mount) (string, error) {
@@ -179,6 +224,10 @@ func (n *Native) SupportedCapabilities(capabilities []string) (kept []string, mi
 		tool, needsTool := nativeToolOf[capability]
 		if !needsTool {
 			kept = append(kept, capability)
+			continue
+		}
+		if tool == "python" && n.Python != nil {
+			kept = append(kept, capability) // the agent builds the Python of each job itself
 			continue
 		}
 		if _, err := n.resolveExecutable(tool, nil); err != nil {
@@ -268,11 +317,28 @@ func setEnv(env []string, key, value string) []string {
 
 type nativeHandle struct {
 	stopTimeout time.Duration
-	cmd         *exec.Cmd
+	cancel      context.CancelFunc // stops the environment build before the process starts
+	mu          sync.Mutex
+	cmd         *exec.Cmd // nil while the Python environment is being built
 	lines       chan string
 	done        chan struct{}
 	code        int
 	stopOnce    sync.Once
+}
+
+func (h *nativeHandle) setCmd(cmd *exec.Cmd) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cmd = cmd
+}
+
+func (h *nativeHandle) process() *os.Process {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.cmd == nil {
+		return nil
+	}
+	return h.cmd.Process
 }
 
 func (h *nativeHandle) read(r io.Reader) {
@@ -299,8 +365,11 @@ func (h *nativeHandle) Stop() {
 			return
 		default:
 		}
-		if h.cmd.Process != nil {
-			_ = h.cmd.Process.Signal(os.Interrupt)
+		if h.cancel != nil {
+			h.cancel() // an environment build still running stops; a started process is not affected
+		}
+		if p := h.process(); p != nil {
+			_ = p.Signal(os.Interrupt)
 		}
 		timeout := h.stopTimeout
 		if timeout <= 0 {
@@ -309,8 +378,8 @@ func (h *nativeHandle) Stop() {
 		select {
 		case <-h.done:
 		case <-time.After(timeout):
-			if h.cmd.Process != nil {
-				_ = h.cmd.Process.Kill()
+			if p := h.process(); p != nil {
+				_ = p.Kill()
 			}
 			<-h.done
 		}

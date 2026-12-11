@@ -22,6 +22,8 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+
+	"github.com/TBS093A/xgpu-agent/agent/internal/pyenv"
 )
 
 const (
@@ -128,6 +130,9 @@ type Assignment struct {
 	// SecretRefs name the project secrets the job declared: names only, never values. The agent
 	// resolves them with POST /attempts/{id}/secrets just before the container starts (G04).
 	SecretRefs []string `json:"secret_refs,omitempty"`
+	// Python is the environment the image would bring (AI workloads): a native runner builds it
+	// (pyenv) and runs the command's python from it; the docker runner ignores it.
+	Python *pyenv.Runtime `json:"python,omitempty"`
 }
 
 // Secret is one resolved project secret of an attempt. Its value is never logged.

@@ -334,6 +334,7 @@ func (e *Execution) spec(paths attempt.Paths) (sandbox.Spec, error) {
 		CPUCores: cpuCores,
 		RAMMB:    ramMB,
 		Slots:    e.slots,
+		Python:   a.Python,
 	}
 	return spec, e.network(&spec)
 }
