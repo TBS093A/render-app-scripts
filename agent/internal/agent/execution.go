@@ -77,7 +77,7 @@ func newExecution(a protocol.Assignment, d deps, slots int) *Execution {
 		batcher:     progress.NewBatcher(d.config.LogFlush),
 		traceparent: protocol.ChildTraceparent(a.Traceparent),
 		ctx:         ctx, cancel: cancel,
-		uploaded:    map[string]workspace.Stamp{},
+		uploaded: map[string]workspace.Stamp{},
 	}
 	e.syncedAt = e.now()
 	return e
