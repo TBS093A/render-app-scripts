@@ -14,7 +14,13 @@ import (
 	"github.com/TBS093A/xgpu-agent/agent/internal/runner"
 	"github.com/TBS093A/xgpu-agent/agent/internal/slots"
 	"github.com/TBS093A/xgpu-agent/agent/internal/transfer"
+	"github.com/TBS093A/xgpu-agent/agent/internal/usage"
 )
+
+// UsageSampler measures what each running attempt uses (see usage.Sampler).
+type UsageSampler interface {
+	Sample(targets map[int64]usage.Target) map[int64]usage.Usage
+}
 
 // Inventory is the hardware for PUT /self.
 type Inventory func() (gpus []map[string]any, cpu map[string]any, ram string)
@@ -32,6 +38,9 @@ type Agent struct {
 	deps
 	inventory Inventory
 	metrics   func(running int) map[string]any
+	// Usage adds each running attempt's CPU, RAM and GPU memory to the heartbeat metrics
+	// ("attempts", keyed by attempt id). Nil reports none.
+	Usage UsageSampler
 
 	mu         sync.Mutex
 	slots      *slots.Slots // sized by the backend (tasks_limit) on registration and every heartbeat
@@ -135,11 +144,37 @@ func (a *Agent) Run(ctx context.Context) error {
 	return a.fatalError()
 }
 
+// withAttemptUsage adds metrics["attempts"]: each running attempt's usage, keyed by its id.
+func (a *Agent) withAttemptUsage(metrics map[string]any, executions map[int64]*Execution) map[string]any {
+	if a.Usage == nil {
+		return metrics
+	}
+	targets := map[int64]usage.Target{}
+	for id, e := range executions {
+		if t := e.usageTarget(); t != (usage.Target{}) {
+			targets[id] = t
+		}
+	}
+	per := a.Usage.Sample(targets)
+	if len(per) == 0 {
+		return metrics
+	}
+	if metrics == nil {
+		metrics = map[string]any{}
+	}
+	metrics["attempts"] = per
+	return metrics
+}
+
 func (a *Agent) HeartbeatOnce(ctx context.Context) error {
 	a.mu.Lock()
 	held, running := a.slots.HeldIDs(), len(a.slots.RunningIDs())
+	executions := make(map[int64]*Execution, len(a.executions))
+	for id, e := range a.executions {
+		executions[id] = e
+	}
 	a.mu.Unlock()
-	resp, err := a.backend.Heartbeat(ctx, held, a.metrics(running))
+	resp, err := a.backend.Heartbeat(ctx, held, a.withAttemptUsage(a.metrics(running), executions))
 	if err != nil {
 		return err
 	}

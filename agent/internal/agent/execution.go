@@ -20,6 +20,7 @@ import (
 	"github.com/TBS093A/xgpu-agent/agent/internal/runner"
 	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 	"github.com/TBS093A/xgpu-agent/agent/internal/transfer"
+	"github.com/TBS093A/xgpu-agent/agent/internal/usage"
 	"github.com/TBS093A/xgpu-agent/agent/internal/workspace"
 )
 
@@ -132,6 +133,15 @@ func (e *Execution) currentHandle() runner.Handle {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.handle
+}
+
+// usageTarget locates the attempt's processes; zero while nothing runs yet or when the runner
+// cannot tell.
+func (e *Execution) usageTarget() usage.Target {
+	if h, ok := e.currentHandle().(interface{ UsageTarget() usage.Target }); ok {
+		return h.UsageTarget()
+	}
+	return usage.Target{}
 }
 
 // Run executes the attempt and reports its outcome. The error is an auth error only: the agent

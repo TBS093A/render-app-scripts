@@ -18,6 +18,7 @@ import (
 
 	"github.com/TBS093A/xgpu-agent/agent/internal/pyenv"
 	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
+	"github.com/TBS093A/xgpu-agent/agent/internal/usage"
 )
 
 // Native runs workload commands directly on the host OS (Windows or Linux) without Docker.
@@ -352,6 +353,14 @@ func (h *nativeHandle) read(r io.Reader) {
 }
 
 func (h *nativeHandle) Lines() <-chan string { return h.lines }
+
+// UsageTarget is the workload's process tree; zero while its Python environment is being built.
+func (h *nativeHandle) UsageTarget() usage.Target {
+	if p := h.process(); p != nil {
+		return usage.Target{PID: p.Pid}
+	}
+	return usage.Target{}
+}
 
 func (h *nativeHandle) Wait() int {
 	<-h.done
