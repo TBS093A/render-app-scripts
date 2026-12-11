@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/attempt"
-	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
+	"github.com/TBS093A/xgpu-agent/agent/internal/attempt"
+	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 )
 
 func Prepare(p attempt.Paths) error {

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/attempt"
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
-	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
+	"github.com/TBS093A/xgpu-agent/agent/internal/attempt"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 )
 
 func newAgent(h *harness) *Agent {

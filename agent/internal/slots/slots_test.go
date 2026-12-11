@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
 )
 
 func beat(limit *int, cancel []int64, ids ...int64) protocol.HeartbeatResponse {

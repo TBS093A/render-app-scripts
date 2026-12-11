@@ -15,13 +15,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/agent"
-	"github.com/TBS093A/render-app-scripts/agent/internal/config"
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
-	"github.com/TBS093A/render-app-scripts/agent/internal/runner"
-	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
-	"github.com/TBS093A/render-app-scripts/agent/internal/sysinfo"
-	"github.com/TBS093A/render-app-scripts/agent/internal/transfer"
+	"github.com/TBS093A/xgpu-agent/agent/internal/agent"
+	"github.com/TBS093A/xgpu-agent/agent/internal/config"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/runner"
+	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
+	"github.com/TBS093A/xgpu-agent/agent/internal/sysinfo"
+	"github.com/TBS093A/xgpu-agent/agent/internal/transfer"
 )
 
 // version is set at build time (-ldflags "-X main.version=...").

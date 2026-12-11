@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
 )
 
 const (

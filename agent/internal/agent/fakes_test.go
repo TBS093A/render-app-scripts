@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
-	"github.com/TBS093A/render-app-scripts/agent/internal/runner"
-	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/runner"
+	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 )
 
 // script is what a fake container does: print lines (one per delay), write files, exit with code.

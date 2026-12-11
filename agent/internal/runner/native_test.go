@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
+	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 )
 
 func TestNativeRunnerRewritesMountPathsAndRunsProcessDirectly(t *testing.T) {

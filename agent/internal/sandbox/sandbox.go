@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/config"
+	"github.com/TBS093A/xgpu-agent/agent/internal/config"
 )
 
 const (

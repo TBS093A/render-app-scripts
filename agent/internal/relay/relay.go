@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
 )
 
 var requestID = regexp.MustCompile(`^[0-9a-f-]{36}$`) // backend ids are UUIDs: safe as file names

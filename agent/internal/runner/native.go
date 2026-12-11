@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
+	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 )
 
 // Native runs workload commands directly on the host OS (Windows or Linux) without Docker.

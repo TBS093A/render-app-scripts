@@ -1,6 +1,6 @@
 [Unit]
 Description=xgpu node agent (runs render-app jobs in containers)
-Documentation=https://github.com/TBS093A/render-app-scripts
+Documentation=https://github.com/TBS093A/xgpu-agent
 After=network-online.target docker.service
 Wants=network-online.target
 Requires=docker.service

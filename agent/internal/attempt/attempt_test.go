@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
 )
 
 func TestHappyPathAndFinalEvent(t *testing.T) {

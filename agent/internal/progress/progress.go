@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/protocol"
+	"github.com/TBS093A/xgpu-agent/agent/internal/protocol"
 )
 
 // Parser turns log lines into a non-decreasing progress 0..1 following the assignment's spec.

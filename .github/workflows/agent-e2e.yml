@@ -1,5 +1,5 @@
 # End to end, with nothing faked: the Go agent (agent/) against the backend image built from
-# render-app-backend (develop), PostgreSQL and MinIO, on the runner's docker. On the CPU it renders a
+# xgpu-backend (develop), PostgreSQL and MinIO, on the runner's docker. On the CPU it renders a
 # generated .blend with Blender (two chunks), encodes the frames to MP4 with ffmpeg and renders
 # turntable previews of a glTF model with gltf-preview; agent/e2e/e2e_test.go checks the jobs, the
 # files in MinIO (through the backend's presigned links), the catalog records and the sandbox.
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       backend_ref:
-        description: render-app-backend branch, tag or commit to test against
+        description: xgpu-backend branch, tag or commit to test against
         default: develop
 
 permissions:
@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          repository: TBS093A/render-app-backend
+          repository: TBS093A/xgpu-backend
           ref: ${{ inputs.backend_ref || 'develop' }}
           path: backend
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6

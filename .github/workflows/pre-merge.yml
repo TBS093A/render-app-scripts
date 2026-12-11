@@ -1,4 +1,4 @@
-# PRE-MERGE gate for render-app-scripts (Go xgpu-agent Windows/Linux + Python lint).
+# PRE-MERGE gate for xgpu-agent (Go xgpu-agent Windows/Linux + Python lint).
 name: pre-merge
 
 on:

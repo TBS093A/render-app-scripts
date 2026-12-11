@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TBS093A/render-app-scripts/agent/internal/sandbox"
+	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 )
 
 // Docker and the sandbox against a real docker daemon (no GPU needed); skipped without docker.
