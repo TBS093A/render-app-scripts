@@ -176,25 +176,42 @@ func rewriteMountPath(value string, mounts []sandbox.Mount) string {
 	return value
 }
 
+// buildNativeEnv is the whole environment of a native workload: allowlisted host variables (never
+// XGPU_*, see native_env.go), then the assignment's env with mount paths rewritten, then the GPU pin.
 func buildNativeEnv(base []string, overrides map[string]string, mounts []sandbox.Mount, gpuUUIDs []string, gpuPolicy string) []string {
-	env := make([]string, 0, len(base)+len(overrides)+2)
-	env = append(env, base...)
+	env := filterHostEnv(base)
 	keys := make([]string, 0, len(overrides))
 	for k := range overrides {
-		keys = append(keys, k)
+		if !nativeEnvDenied(k) {
+			keys = append(keys, k)
+		}
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		env = append(env, k+"="+rewriteMountPath(overrides[k], mounts))
+		env = setEnv(env, k, rewriteMountPath(overrides[k], mounts))
 	}
+	ids := ""
 	if len(gpuUUIDs) > 0 {
-		joined := strings.Join(gpuUUIDs, ",")
-		env = append(env, "CUDA_VISIBLE_DEVICES="+joined, "NVIDIA_VISIBLE_DEVICES="+joined)
+		ids = strings.Join(gpuUUIDs, ",")
 	} else if strings.HasPrefix(gpuPolicy, "device=") {
-		ids := strings.TrimPrefix(gpuPolicy, "device=")
-		env = append(env, "CUDA_VISIBLE_DEVICES="+ids, "NVIDIA_VISIBLE_DEVICES="+ids)
+		ids = strings.TrimPrefix(gpuPolicy, "device=")
+	}
+	if ids != "" {
+		env = setEnv(env, "CUDA_VISIBLE_DEVICES", ids)
+		env = setEnv(env, "NVIDIA_VISIBLE_DEVICES", ids)
 	}
 	return env
+}
+
+// setEnv replaces key in env (or appends it), so a later value never hides behind an earlier one.
+func setEnv(env []string, key, value string) []string {
+	for i, entry := range env {
+		if sameEnvKey(envKey(entry), key) {
+			env[i] = key + "=" + value
+			return env
+		}
+	}
+	return append(env, key+"="+value)
 }
 
 type nativeHandle struct {
