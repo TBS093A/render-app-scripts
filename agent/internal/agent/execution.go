@@ -305,6 +305,9 @@ func (e *Execution) spec(paths attempt.Paths) (sandbox.Spec, error) {
 	env["XGPU_JOB_ID"] = a.JobID
 	env["XGPU_RANK"] = strconv.Itoa(a.Rank)
 	env["XGPU_GROUP_SIZE"] = strconv.Itoa(a.GroupSize)
+	// Where /work really is: a native runner rewrites it to the host folder, so scripts that get
+	// container paths inside their arguments (python -c ARGS) can rebase them.
+	env["XGPU_WORK_ROOT"] = protocol.ContainerWorkRoot
 	if e.traceparent != "" {
 		env["TRACEPARENT"] = e.traceparent
 	}

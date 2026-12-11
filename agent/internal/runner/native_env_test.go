@@ -1,8 +1,11 @@
 package runner
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 )
 
 func envMap(env []string) map[string]string {
@@ -57,5 +60,13 @@ func TestNativeEnvAssignmentOverridesReplaceHostValues(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("CUDA_VISIBLE_DEVICES must appear once, got %d: %v", count, env)
+	}
+}
+
+func TestNativeEnvPointsTheWorkRootAtTheHostFolder(t *testing.T) {
+	mounts := []sandbox.Mount{{Host: filepath.Join("srv", "attempt-1", "work"), Container: "/work"}}
+	env := envMap(buildNativeEnv(nil, map[string]string{"XGPU_WORK_ROOT": "/work"}, mounts, nil, ""))
+	if env["XGPU_WORK_ROOT"] != mounts[0].Host {
+		t.Fatalf("XGPU_WORK_ROOT = %q, want the host folder %q", env["XGPU_WORK_ROOT"], mounts[0].Host)
 	}
 }
