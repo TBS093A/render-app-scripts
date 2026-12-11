@@ -49,11 +49,12 @@ type Execution struct {
 	retryDelay time.Duration
 	now        func() time.Time
 
-	state   *attempt.State
-	parser  *progress.Parser
-	batcher *progress.Batcher
-	ctx     context.Context // cancelled when the attempt is stopped or failed from outside
-	cancel  context.CancelFunc
+	state       *attempt.State
+	parser      *progress.Parser
+	batcher     *progress.Batcher
+	traceparent string
+	ctx         context.Context // cancelled when the attempt is stopped or failed from outside
+	cancel      context.CancelFunc
 
 	mu              sync.Mutex
 	handle          runner.Handle
@@ -71,11 +72,12 @@ func newExecution(a protocol.Assignment, d deps, slots int) *Execution {
 		assignment: a, config: d.config, backend: d.backend, runner: d.runner, transfer: d.transfer,
 		session: newTransferSession(a, d.backend, d.transfer, d.now),
 		slots:   slots, finalTries: 8, retryDelay: time.Second, now: d.now,
-		state:   attempt.NewState(a.AttemptID),
-		parser:  progress.NewParser(a.Progress),
-		batcher: progress.NewBatcher(d.config.LogFlush),
-		ctx:     ctx, cancel: cancel,
-		uploaded: map[string]workspace.Stamp{},
+		state:       attempt.NewState(a.AttemptID),
+		parser:      progress.NewParser(a.Progress),
+		batcher:     progress.NewBatcher(d.config.LogFlush),
+		traceparent: protocol.ChildTraceparent(a.Traceparent),
+		ctx:         ctx, cancel: cancel,
+		uploaded:    map[string]workspace.Stamp{},
 	}
 	e.syncedAt = e.now()
 	return e
@@ -297,6 +299,9 @@ func (e *Execution) spec(paths attempt.Paths) (sandbox.Spec, error) {
 	env["XGPU_JOB_ID"] = a.JobID
 	env["XGPU_RANK"] = strconv.Itoa(a.Rank)
 	env["XGPU_GROUP_SIZE"] = strconv.Itoa(a.GroupSize)
+	if e.traceparent != "" {
+		env["TRACEPARENT"] = e.traceparent
+	}
 	cpuCores := a.Requirements.CPUCores
 	ramMB := a.Requirements.RAMMB
 	var gpuUUIDs []string
@@ -555,8 +560,9 @@ func (e *Execution) reportFinal() error {
 // sendWithRetry sends an event, retrying failed calls with a growing delay (not auth errors).
 // Events are sent even after a stop (a shutdown still reports FAILED), so not under e.ctx.
 func (e *Execution) sendWithRetry(event protocol.Event, tries int) (protocol.EventResponse, error) {
+	ctx := protocol.WithTraceparent(context.Background(), e.traceparent)
 	for try := 1; ; try++ {
-		resp, err := e.backend.SendEvent(context.Background(), e.ID(), event)
+		resp, err := e.backend.SendEvent(ctx, e.ID(), event)
 		if err == nil || protocol.IsAuth(err) || try >= tries {
 			return resp, err
 		}

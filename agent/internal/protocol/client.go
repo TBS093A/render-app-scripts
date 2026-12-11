@@ -50,6 +50,27 @@ func NewClient(baseURL, token string, timeout time.Duration) *Client {
 	}
 }
 
+type traceparentCtxKey struct{}
+
+// WithTraceparent attaches a W3C traceparent value to ctx so Client requests propagate it.
+func WithTraceparent(ctx context.Context, traceparent string) context.Context {
+	if traceparent == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, traceparentCtxKey{}, traceparent)
+}
+
+// TraceparentFromContext extracts the W3C traceparent stored by WithTraceparent, if any.
+func TraceparentFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(traceparentCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
 func (c *Client) call(ctx context.Context, method, path string, body, out any) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -61,6 +82,9 @@ func (c *Client) call(ctx context.Context, method, path string, body, out any) e
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
+	if tp := TraceparentFromContext(ctx); tp != "" {
+		req.Header.Set("traceparent", tp)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return &Error{Message: fmt.Sprintf("%s %s: %v", method, path, err)}
