@@ -50,6 +50,7 @@ func selectRunner(cfg config.Config, policy sandbox.Policy) (runner.Runner, stri
 			mode = "docker"
 		} else {
 			mode = "native"
+			slog.Warn("XGPU_RUNNER=auto found no Docker: workloads run as host processes without container isolation; set XGPU_RUNNER explicitly to silence this")
 		}
 	}
 	if mode == "native" {
