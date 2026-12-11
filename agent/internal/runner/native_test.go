@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,6 +67,38 @@ print("NATIVE_OK")
 	}
 	if !strings.Contains(got, filepath.Join(workDir, "input")) {
 		t.Fatalf("expected rewritten DATA_DIR mount path, got %q", got)
+	}
+}
+
+func TestNativeRunnerIgnoresTheMicrosoftStorePythonAlias(t *testing.T) {
+	nr := NewNative(sandbox.Policy{}, nil)
+	nr.LookPath = func(file string) (string, error) {
+		if strings.HasPrefix(file, "python") {
+			return `C:\Users\me\AppData\Local\Microsoft\WindowsApps\` + file + ".exe", nil
+		}
+		return "", errors.New("not found")
+	}
+	_, err := nr.resolveExecutable("python", nil)
+	if err == nil || !strings.Contains(err.Error(), "Microsoft Store app alias") {
+		t.Fatalf("the Store alias must not count as python, got err=%v", err)
+	}
+
+	nr.Tools = map[string]string{"python": `C:\Python312\python.exe`}
+	if resolved, err := nr.resolveExecutable("python", nil); err != nil || resolved != `C:\Python312\python.exe` {
+		t.Fatalf("an explicit XGPU_NATIVE_TOOLS path still wins, got %q err=%v", resolved, err)
+	}
+}
+
+func TestNativeRunnerOffersOnlyCapabilitiesWhoseToolResolves(t *testing.T) {
+	nr := NewNative(sandbox.Policy{}, map[string]string{"blender": "/opt/blender/blender"})
+	nr.LookPath = func(string) (string, error) { return "", errors.New("not found") }
+
+	kept, missing := nr.SupportedCapabilities([]string{"blender-render", "batch-inference", "inference-server", "container-batch"})
+	if strings.Join(kept, ",") != "blender-render,container-batch" {
+		t.Fatalf("kept %v", kept)
+	}
+	if len(missing) != 2 || !strings.Contains(missing["batch-inference"], `"python"`) {
+		t.Fatalf("missing %v", missing)
 	}
 }
 
