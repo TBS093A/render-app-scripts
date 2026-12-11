@@ -24,7 +24,7 @@ func TestNativeEnvNeverLeaksAgentSecrets(t *testing.T) {
 		"AWS_SECRET_ACCESS_KEY=leak",
 		"GITHUB_TOKEN=leak",
 	}
-	overrides := map[string]string{"JOB_INPUT": "/work/in.json", "XGPU_SERVER_TOKEN": "forged"}
+	overrides := map[string]string{"JOB_INPUT": "/work/in.json", "XGPU_RANK": "0"}
 
 	env := envMap(buildNativeEnv(base, overrides, nil, []string{"GPU-1"}, ""))
 
@@ -35,7 +35,7 @@ func TestNativeEnvNeverLeaksAgentSecrets(t *testing.T) {
 	}
 	for key, want := range map[string]string{
 		"PATH": "/usr/bin", "HOME": "/home/agent", "LC_ALL": "C.UTF-8",
-		"JOB_INPUT": "/work/in.json", "CUDA_VISIBLE_DEVICES": "GPU-1", "NVIDIA_VISIBLE_DEVICES": "GPU-1",
+		"JOB_INPUT": "/work/in.json", "XGPU_RANK": "0", "CUDA_VISIBLE_DEVICES": "GPU-1", "NVIDIA_VISIBLE_DEVICES": "GPU-1",
 	} {
 		if env[key] != want {
 			t.Fatalf("%s = %q, want %q (env %v)", key, env[key], want, env)

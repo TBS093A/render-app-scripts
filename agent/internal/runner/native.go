@@ -177,14 +177,13 @@ func rewriteMountPath(value string, mounts []sandbox.Mount) string {
 }
 
 // buildNativeEnv is the whole environment of a native workload: allowlisted host variables (never
-// XGPU_*, see native_env.go), then the assignment's env with mount paths rewritten, then the GPU pin.
+// the agent's XGPU_* settings, see native_env.go), then the assignment's env (XGPU_ATTEMPT_ID,
+// XGPU_RANK, ... set by the agent itself) with mount paths rewritten, then the GPU pin.
 func buildNativeEnv(base []string, overrides map[string]string, mounts []sandbox.Mount, gpuUUIDs []string, gpuPolicy string) []string {
 	env := filterHostEnv(base)
 	keys := make([]string, 0, len(overrides))
 	for k := range overrides {
-		if !nativeEnvDenied(k) {
-			keys = append(keys, k)
-		}
+		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {

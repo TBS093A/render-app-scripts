@@ -26,7 +26,8 @@ var nativeHostEnvAllowlist = map[string]struct{}{
 	"NUMBER_OF_PROCESSORS": {}, "PROCESSOR_ARCHITECTURE": {},
 }
 
-// nativeEnvDenyPrefixes are never passed to a workload, not even through assignment overrides.
+// nativeEnvDenyPrefixes are never inherited from the host (the agent's own configuration, its
+// server token included). The assignment env may still set XGPU_ATTEMPT_ID, XGPU_RANK, etc.
 var nativeEnvDenyPrefixes = []string{"XGPU_"}
 
 func envKey(entry string) string {
