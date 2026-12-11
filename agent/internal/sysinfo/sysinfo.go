@@ -21,16 +21,19 @@ import (
 
 // GPU as nvidia-smi reports it. Memory is MiB: the scheduler filters on it; UUID identifies the card.
 type GPU struct {
-	Index       *int               `json:"index"`
-	UUID        string             `json:"uuid,omitempty"`
-	Name        string             `json:"name"`
-	Vendor      accelerator.Vendor `json:"vendor"`
-	Memory      int                `json:"memory"`
-	MemoryUsed  *int               `json:"memory_used"`
-	Utilization *int               `json:"utilization"`
+	Index        *int               `json:"index"`
+	UUID         string             `json:"uuid,omitempty"`
+	Name         string             `json:"name"`
+	Vendor       accelerator.Vendor `json:"vendor"`
+	Memory       int                `json:"memory"`
+	MemoryUsed   *int               `json:"memory_used"`
+	Utilization  *int               `json:"utilization"`
+	TemperatureC *int               `json:"temperature_c,omitempty"`
+	PowerWatts   *float64           `json:"power_watts,omitempty"`
 }
 
-// ParseNvidiaSMI parses either:
+// ParseNvidiaSMI parses:
+// - 8 columns: index,uuid,name,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw
 // - 6 columns: index,uuid,name,memory.total,memory.used,utilization.gpu (R02)
 // - 5 columns: index,name,memory.total,memory.used,utilization.gpu (legacy)
 func ParseNvidiaSMI(output string) []GPU {
@@ -63,6 +66,12 @@ func ParseNvidiaSMI(output string) []GPU {
 		if len(parts) > 4+offset {
 			gpu.Utilization = number(parts[4+offset])
 		}
+		if len(parts) > 5+offset {
+			gpu.TemperatureC = number(parts[5+offset])
+		}
+		if len(parts) > 6+offset {
+			gpu.PowerWatts = floatNumber(parts[6+offset])
+		}
 		gpus = append(gpus, gpu)
 	}
 	return gpus
@@ -77,6 +86,15 @@ func number(value string) *int {
 	return &n
 }
 
+func floatNumber(value string) *float64 {
+	f, err := strconv.ParseFloat(value, 64) // "[N/A]" -> nil
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return nil
+	}
+	rounded := math.Round(f*10) / 10
+	return &rounded
+}
+
 func GPUs() []GPU {
 	path, err := exec.LookPath("nvidia-smi")
 	if err != nil {
@@ -85,7 +103,7 @@ func GPUs() []GPU {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, path,
-		"--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu",
+		"--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw",
 		"--format=csv,noheader,nounits").Output()
 	if err != nil {
 		slog.Error("nvidia-smi failed", "error", err)
@@ -123,6 +141,12 @@ func Inventory() (gpus []map[string]any, cpu map[string]any, ram string) {
 		}
 		if g.UUID != "" {
 			entry["uuid"] = g.UUID
+		}
+		if g.TemperatureC != nil {
+			entry["temperature_c"] = *g.TemperatureC
+		}
+		if g.PowerWatts != nil {
+			entry["power_watts"] = *g.PowerWatts
 		}
 		gpus = append(gpus, entry)
 	}
@@ -191,9 +215,21 @@ func (m *Metrics) Collect(running int) map[string]any {
 	}
 	gpus := []map[string]any{}
 	for _, g := range GPUs() {
-		entry := map[string]any{"index": g.Index, "utilization": g.Utilization, "memory_used": g.MemoryUsed}
+		entry := map[string]any{
+			"index":        g.Index,
+			"name":         g.Name,
+			"memory_total": g.Memory,
+			"utilization":  g.Utilization,
+			"memory_used":  g.MemoryUsed,
+		}
 		if g.UUID != "" {
 			entry["uuid"] = g.UUID
+		}
+		if g.TemperatureC != nil {
+			entry["temperature_c"] = *g.TemperatureC
+		}
+		if g.PowerWatts != nil {
+			entry["power_watts"] = *g.PowerWatts
 		}
 		gpus = append(gpus, entry)
 	}
