@@ -24,6 +24,10 @@ type backend struct {
 	answers []protocol.Answer
 	reject  int // answer calls refused with this status
 	limits  []int
+
+	chunks        []protocol.Chunk
+	chunkFailures int      // transient failures before chunks are taken
+	cancelled     []string // returned by the next chunk call
 }
 
 func (b *backend) ClaimRequests(_ context.Context, _ int64, limit int, _ time.Duration) (protocol.ClaimResponse, error) {

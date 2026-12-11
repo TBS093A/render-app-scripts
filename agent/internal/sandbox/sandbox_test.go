@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/TBS093A/xgpu-agent/agent/internal/config"
@@ -107,6 +108,31 @@ func TestRunArgsSandboxLimitsAndAttempt(t *testing.T) {
 	}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestSecretValuesNeverGoOnTheCommandLine(t *testing.T) {
+	spec := Spec{
+		Name: "xgpu-attempt-1", Image: "img", Command: []string{"run"},
+		Env:       map[string]string{"A": "1", "HF_TOKEN": "plain"},
+		SecretEnv: map[string]string{"HF_TOKEN": "s3cr3t", "B_KEY": "k"},
+	}
+	got, err := RunArgs(spec, Policy{HostCPUs: 1, HostMemoryMB: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(got, " ")
+	if strings.Contains(joined, "s3cr3t") || strings.Contains(joined, "plain") || strings.Contains(joined, "=k") {
+		t.Fatalf("a secret value on the command line: %q", got)
+	}
+	if !strings.Contains(joined, "-e A=1 -e B_KEY -e HF_TOKEN") {
+		t.Fatalf("names expected: %q", got)
+	}
+	if env := SecretEnviron(spec); !slices.Equal(env, []string{"B_KEY=k", "HF_TOKEN=s3cr3t"}) {
+		t.Fatalf("environ %q", env)
+	}
+	if all := spec.AllEnv(); all["HF_TOKEN"] != "s3cr3t" || all["A"] != "1" {
+		t.Fatalf("all env %v", all)
 	}
 }
 

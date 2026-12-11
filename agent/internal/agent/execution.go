@@ -28,6 +28,7 @@ type Backend interface {
 	UpdateSelf(ctx context.Context, payload protocol.SelfPayload) (protocol.SelfResponse, error)
 	Heartbeat(ctx context.Context, running []int64, metrics map[string]any) (protocol.HeartbeatResponse, error)
 	SendEvent(ctx context.Context, attemptID int64, event protocol.Event) (protocol.EventResponse, error)
+	ResolveSecrets(ctx context.Context, attemptID int64) (map[string]protocol.Secret, error)
 	CredentialProvider
 	relay.Backend
 }
@@ -237,10 +238,15 @@ func (e *Execution) run(paths attempt.Paths) error {
 	if err := workspace.HandOver(paths, e.runner.ContainerUser()); err != nil {
 		return err
 	}
+	secrets, err := e.secretEnv()
+	if err != nil {
+		return e.stoppedOr(err)
+	}
 	spec, err := e.spec(paths)
 	if err != nil {
 		return err
 	}
+	spec.SecretEnv = secrets
 	if e.ctx.Err() != nil {
 		return errStopped
 	}
@@ -327,6 +333,33 @@ func (e *Execution) spec(paths attempt.Paths) (sandbox.Spec, error) {
 		Slots:    e.slots,
 	}
 	return spec, e.network(&spec)
+}
+
+// secretEnv resolves the job's secret_refs just before the container starts: names to the
+// environment as SecretEnvName says, values never logged. A secret named like a variable the
+// platform sets (XGPU_*, TRACEPARENT) is refused rather than let it override that variable.
+func (e *Execution) secretEnv() (map[string]string, error) {
+	a := e.assignment
+	if len(a.SecretRefs) == 0 {
+		return nil, nil
+	}
+	resolved, err := e.backend.ResolveSecrets(e.ctx, a.AttemptID)
+	if err != nil {
+		return nil, fmt.Errorf("resolving the job's secrets: %w", err)
+	}
+	env := make(map[string]string, len(resolved))
+	for _, name := range a.SecretRefs {
+		secret, ok := resolved[name]
+		if !ok {
+			return nil, fmt.Errorf("secret %q was not resolved", name)
+		}
+		key := protocol.SecretEnvName(name)
+		if strings.HasPrefix(key, "XGPU_") || key == "TRACEPARENT" {
+			return nil, fmt.Errorf("secret %q would override the platform variable %s", name, key)
+		}
+		env[key] = secret.Value
+	}
+	return env, nil
 }
 
 // network sets the container network of the attempt: the sandbox's (none), the gang network for

@@ -8,7 +8,7 @@ func TestParseNvidiaSMI(t *testing.T) {
 		t.Fatal(gpus)
 	}
 	a, b := gpus[0], gpus[1]
-	if *a.Index != 0 || a.Name != "NVIDIA GeForce RTX 4090" || a.Memory != 24564 || *a.MemoryUsed != 1200 || *a.Utilization != 37 {
+	if *a.Index != 0 || a.Name != "NVIDIA GeForce RTX 4090" || a.Memory != 24564 || *a.MemoryUsed != 1200 || *a.Utilization != 37 || a.Vendor != "nvidia" {
 		t.Fatalf("%+v", a)
 	}
 	if b.Name != "Tesla T4" || b.Memory != 15360 || b.MemoryUsed != nil || b.Utilization != nil {

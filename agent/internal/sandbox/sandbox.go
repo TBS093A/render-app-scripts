@@ -37,16 +37,20 @@ var ErrNoGPU = errors.New("the task needs a GPU, but this node has no GPU access
 type Mount struct{ Host, Container string }
 
 type Spec struct {
-	Name     string
-	Image    string
-	Command  []string
-	Env      map[string]string
-	Mounts   []Mount
-	GPU      bool     // the task needs a GPU (assignment requirements)
-	GPUUUIDs []string // exact GPU UUIDs leased by the scheduler (R02)
-	CPUCores float64  // explicit CPU core reservation (0 = slot share)
-	RAMMB    int      // explicit RAM reservation in MiB (0 = slot share)
-	Slots    int      // attempt containers sharing the host (the server's tasks_limit)
+	Name    string
+	Image   string
+	Command []string
+	Env     map[string]string
+	// SecretEnv are resolved project secrets. Their values never go on a command line (visible in
+	// ps and logged at start): docker gets only the names (-e NAME) and reads the values from
+	// its own environment (SecretEnviron).
+	SecretEnv map[string]string
+	Mounts    []Mount
+	GPU       bool     // the task needs a GPU (assignment requirements)
+	GPUUUIDs  []string // exact GPU UUIDs leased by the scheduler (R02)
+	CPUCores  float64  // explicit CPU core reservation (0 = slot share)
+	RAMMB     int      // explicit RAM reservation in MiB (0 = slot share)
+	Slots     int      // attempt containers sharing the host (the server's tasks_limit)
 	// overrides of the policy
 	Network  string // a multi-node gang: the host network; an internet attempt: a bridge
 	ShmSize  string // /dev/shm size (NCCL between the GPUs of a gang rank)
@@ -286,15 +290,47 @@ func RunArgs(spec Spec, p Policy) ([]string, error) {
 	for _, m := range spec.Mounts {
 		args = append(args, "-v", m.Host+":"+m.Container+":rw")
 	}
-	keys := make([]string, 0, len(spec.Env))
-	for key := range spec.Env {
-		keys = append(keys, key)
+	for _, key := range sortedKeys(spec.Env) {
+		if _, secret := spec.SecretEnv[key]; !secret {
+			args = append(args, "-e", key+"="+spec.Env[key])
+		}
 	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		args = append(args, "-e", key+"="+spec.Env[key])
+	for _, key := range sortedKeys(spec.SecretEnv) {
+		args = append(args, "-e", key) // the value comes from docker's environment
 	}
 	args = append(args, p.ExtraArgs...)
 	args = append(args, spec.Image)
 	return append(args, spec.Command...), nil
+}
+
+// AllEnv is the whole environment of the attempt, secrets included (a secret wins a name clash),
+// for a runner that sets the process environment itself rather than through a command line.
+func (s Spec) AllEnv() map[string]string {
+	all := make(map[string]string, len(s.Env)+len(s.SecretEnv))
+	for key, value := range s.Env {
+		all[key] = value
+	}
+	for key, value := range s.SecretEnv {
+		all[key] = value
+	}
+	return all
+}
+
+// SecretEnviron is the secrets as NAME=value pairs for the environment of the process that
+// starts the container.
+func SecretEnviron(spec Spec) []string {
+	pairs := make([]string, 0, len(spec.SecretEnv))
+	for _, key := range sortedKeys(spec.SecretEnv) {
+		pairs = append(pairs, key+"="+spec.SecretEnv[key])
+	}
+	return pairs
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }

@@ -250,9 +250,25 @@ without network, and the agent moves the traffic. While the container runs, the 
 - long-polls the endpoint's requests (`POST /agent/v1/attempts/{id}/requests`);
 - writes each request as `<id>.json` into the requests folder, at most 4 waiting at a time, so
   the other replicas of a busy endpoint get the rest;
-- sends back the `<id>.json` answers the container renames into the responses folder.
+- sends back the `<id>.json` answers the container renames into the responses folder;
+- streams tokens (SSE): every complete line the container appends to `<id>.chunks.jsonl` in the
+  responses folder (`{"tokens": [...], "done": bool, "error": "..."}`) goes to
+  `POST /agent/v1/attempts/{id}/chunks` (at most 256 tokens a call), always before the request's
+  final answer; the file is removed after its `done` line;
+- passes client disconnects on: for each id in `cancelled_request_ids` (claim and chunk answers)
+  whose request the container still has, it writes an `<id>.cancel` marker into the requests folder.
 An answer the backend refuses, e.g. one larger than 4 MiB, is sent as an error instead. The
 replica ends when the backend cancels it (scale down) or the container exits.
+
+### Secrets
+
+An assignment may name project secrets in `secret_refs` (names only). Just before the container
+starts, the agent resolves them with `POST /agent/v1/attempts/{id}/secrets` and passes each as an
+environment variable named after it (`hf-token` → `HF_TOKEN`). The values never appear on the
+`docker run` command line or in the agent's log: docker gets `-e HF_TOKEN` and reads the value from
+its own environment. A secret that cannot be resolved, or whose name would override a platform
+variable (`XGPU_*`, `TRACEPARENT`), fails the attempt before the container starts.
+
 ### Code layout
 
 Go packages under `agent/internal/`:

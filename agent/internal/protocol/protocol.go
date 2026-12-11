@@ -125,6 +125,30 @@ type Assignment struct {
 	Network                 *Network          `json:"network"`
 	Relay                   *Relay            `json:"relay"`
 	Traceparent             string            `json:"traceparent,omitempty"`
+	// SecretRefs name the project secrets the job declared: names only, never values. The agent
+	// resolves them with POST /attempts/{id}/secrets just before the container starts (G04).
+	SecretRefs []string `json:"secret_refs,omitempty"`
+}
+
+// Secret is one resolved project secret of an attempt. Its value is never logged.
+type Secret struct {
+	Version int    `json:"version"`
+	Kind    string `json:"kind"`
+	Value   string `json:"value"`
+}
+
+// SecretEnvName is the environment variable a secret reaches the container as: "hf-token" ->
+// "HF_TOKEN" (upper case, every other character than a letter or digit becomes "_").
+func SecretEnvName(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(name) {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
 }
 
 // ChildTraceparent derives a W3C traceparent with a fresh 8-byte span ID preserving the parent's trace ID and flags.
@@ -285,6 +309,24 @@ type Request struct {
 type ClaimResponse struct {
 	Requests []Request `json:"requests"`
 	Stop     bool      `json:"stop"` // the attempt ended: no more requests come
+	// CancelledRequestIDs are claimed requests whose client went away (SSE disconnect): the
+	// replica should stop generating them.
+	CancelledRequestIDs []string `json:"cancelled_request_ids,omitempty"`
+}
+
+// Chunk carries the tokens a replica generated so far for one streaming request (SSE). Done
+// (or Error) closes the stream.
+type Chunk struct {
+	RequestID string   `json:"request_id"`
+	Tokens    []string `json:"tokens"`
+	Done      bool     `json:"done"`
+	Error     *string  `json:"error,omitempty"`
+}
+
+// ChunkResponse: Accepted is false once the request was cancelled or finished.
+type ChunkResponse struct {
+	Accepted            bool     `json:"accepted"`
+	CancelledRequestIDs []string `json:"cancelled_request_ids,omitempty"`
 }
 
 // Answer of a replica: Output, or Error when Error is not nil.

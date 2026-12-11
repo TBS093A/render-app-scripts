@@ -118,6 +118,35 @@ func TestClientCallsAndAnswers(t *testing.T) {
 	}
 }
 
+func TestStreamingChunksSecretsAndCancellations(t *testing.T) {
+	client, seen := backend(t, map[string]answer{
+		"/agent/v1/attempts/7/requests": {200, `{"requests": [], "cancelled_request_ids": ["c1"], "stop": false}`},
+		"/agent/v1/attempts/7/chunks":   {200, `{"accepted": true, "cancelled": false, "cancelled_request_ids": ["c2"]}`},
+		"/agent/v1/attempts/7/secrets":  {200, `{"attempt_id": 7, "secrets": {"hf-token": {"version": 3, "kind": "token", "value": "v"}}}`},
+	})
+	ctx := context.Background()
+	claim, err := client.ClaimRequests(ctx, 7, 1, time.Second)
+	if err != nil || len(claim.CancelledRequestIDs) != 1 || claim.CancelledRequestIDs[0] != "c1" {
+		t.Fatalf("%+v %v", claim, err)
+	}
+	resp, err := client.SendChunk(ctx, 7, Chunk{RequestID: "r"})
+	if err != nil || !resp.Accepted || resp.CancelledRequestIDs[0] != "c2" {
+		t.Fatalf("%+v %v", resp, err)
+	}
+	if (*seen)[1] != `POST /agent/v1/attempts/7/chunks {"request_id":"r","tokens":[],"done":false}` {
+		t.Fatal((*seen)[1])
+	}
+	secrets, err := client.ResolveSecrets(ctx, 7)
+	if err != nil || secrets["hf-token"].Value != "v" || secrets["hf-token"].Version != 3 {
+		t.Fatalf("%+v %v", secrets, err)
+	}
+	for name, want := range map[string]string{"hf-token": "HF_TOKEN", "db.pass/2": "DB_PASS_2", "Ok9": "OK9"} {
+		if got := SecretEnvName(name); got != want {
+			t.Errorf("SecretEnvName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestA401IsAnAuthError(t *testing.T) {
 	client, _ := backend(t, map[string]answer{"/agent/v1/heartbeat": {401, ""}})
 	if _, err := client.Heartbeat(context.Background(), nil, nil); !IsAuth(err) {

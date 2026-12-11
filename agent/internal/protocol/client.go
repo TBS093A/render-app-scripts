@@ -159,6 +159,25 @@ func (c *Client) SendAnswers(ctx context.Context, attemptID int64, answers []Ans
 	return c.call(ctx, http.MethodPost, fmt.Sprintf("/attempts/%d/responses", attemptID), body, nil)
 }
 
+// SendChunk streams the tokens a replica generated for a request since the last chunk.
+func (c *Client) SendChunk(ctx context.Context, attemptID int64, chunk Chunk) (ChunkResponse, error) {
+	var out ChunkResponse
+	if chunk.Tokens == nil {
+		chunk.Tokens = []string{}
+	}
+	err := c.call(ctx, http.MethodPost, fmt.Sprintf("/attempts/%d/chunks", attemptID), chunk, &out)
+	return out, err
+}
+
+// ResolveSecrets fetches the values of the secrets the attempt's job declared (secret_refs).
+func (c *Client) ResolveSecrets(ctx context.Context, attemptID int64) (map[string]Secret, error) {
+	var out struct {
+		Secrets map[string]Secret `json:"secrets"`
+	}
+	err := c.call(ctx, http.MethodPost, fmt.Sprintf("/attempts/%d/secrets", attemptID), map[string]any{}, &out)
+	return out.Secrets, err
+}
+
 // RefreshTransfer obtains fresh short-lived presigned transfer URLs/policies for an active attempt (T01).
 func (c *Client) RefreshTransfer(ctx context.Context, attemptID int64) (TransferCredentials, error) {
 	var out TransferCredentials

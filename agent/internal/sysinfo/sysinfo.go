@@ -15,17 +15,19 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TBS093A/xgpu-agent/agent/internal/accelerator"
 	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 )
 
 // GPU as nvidia-smi reports it. Memory is MiB: the scheduler filters on it; UUID identifies the card.
 type GPU struct {
-	Index       *int   `json:"index"`
-	UUID        string `json:"uuid,omitempty"`
-	Name        string `json:"name"`
-	Memory      int    `json:"memory"`
-	MemoryUsed  *int   `json:"memory_used"`
-	Utilization *int   `json:"utilization"`
+	Index       *int               `json:"index"`
+	UUID        string             `json:"uuid,omitempty"`
+	Name        string             `json:"name"`
+	Vendor      accelerator.Vendor `json:"vendor"`
+	Memory      int                `json:"memory"`
+	MemoryUsed  *int               `json:"memory_used"`
+	Utilization *int               `json:"utilization"`
 }
 
 // ParseNvidiaSMI parses either:
@@ -51,7 +53,7 @@ func ParseNvidiaSMI(output string) []GPU {
 				continue
 			}
 		}
-		gpu := GPU{Index: number(parts[0]), UUID: uuid, Name: parts[1+offset]}
+		gpu := GPU{Index: number(parts[0]), UUID: uuid, Name: parts[1+offset], Vendor: accelerator.VendorNVIDIA}
 		if memory := number(parts[2+offset]); memory != nil {
 			gpu.Memory = *memory
 		}
@@ -117,6 +119,7 @@ func Inventory() (gpus []map[string]any, cpu map[string]any, ram string) {
 	for _, g := range GPUs() {
 		entry := map[string]any{
 			"index": g.Index, "name": g.Name, "memory": g.Memory, "memory_used": g.MemoryUsed, "utilization": g.Utilization,
+			"vendor": string(g.Vendor), // the scheduler matches accelerator_vendor on it
 		}
 		if g.UUID != "" {
 			entry["uuid"] = g.UUID
