@@ -40,3 +40,20 @@ func TestParseNvidiaSMIWithUUID(t *testing.T) {
 		t.Fatalf("unexpected GPU 1: %+v", gpus[1])
 	}
 }
+
+func TestParseNvidiaSMIWithTemperatureAndPower(t *testing.T) {
+	raw := "0, GPU-rtx-0000, NVIDIA GeForce RTX 4090, 24564, 8192, 78, 67, 285.45\n1, GPU-rtx-0001, NVIDIA GeForce RTX 4090, 24564, 512, 3, [N/A], [N/A]\n"
+	gpus := ParseNvidiaSMI(raw)
+	if len(gpus) != 2 {
+		t.Fatalf("expected 2 GPUs, got %+v", gpus)
+	}
+	if gpus[0].TemperatureC == nil || *gpus[0].TemperatureC != 67.0 {
+		t.Fatalf("expected 67.0C, got %+v", gpus[0].TemperatureC)
+	}
+	if gpus[0].PowerWatts == nil || *gpus[0].PowerWatts != 285.5 {
+		t.Fatalf("expected 285.5W, got %+v", gpus[0].PowerWatts)
+	}
+	if gpus[1].TemperatureC != nil || gpus[1].PowerWatts != nil {
+		t.Fatalf("expected nil sensors for [N/A], got temp=%v power=%v", gpus[1].TemperatureC, gpus[1].PowerWatts)
+	}
+}
