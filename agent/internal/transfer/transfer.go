@@ -93,7 +93,7 @@ func (t *HTTP) Download(ctx context.Context, url, dest string) error {
 	for try := 1; ; try++ {
 		err := t.download(ctx, url, partial)
 		if err == nil {
-			return os.Rename(partial, dest)
+			return renameSettled(ctx, partial, dest, renameAttempts, renamePause)
 		}
 		var statusErr *HTTPStatusError
 		if try >= t.Retries || ctx.Err() != nil || (errors.As(err, &statusErr) && statusErr.Status < 500) {
@@ -101,6 +101,31 @@ func (t *HTTP) Download(ctx context.Context, url, dest string) error {
 			return fmt.Errorf("%s failed: %w", what, err)
 		}
 		slog.Warn("transfer failed, retrying", "what", what, "error", err)
+	}
+}
+
+// On Windows an antivirus or the search indexer opens a file it sees written, so renaming a
+// fresh download can fail for a moment with a sharing violation; it is retried for ~15 s.
+const (
+	renameAttempts = 30
+	renamePause    = 500 * time.Millisecond
+)
+
+var rename = os.Rename
+
+// renameSettled renames from to to, retrying while the rename fails (another process still
+// holds the file) up to attempts times, pause apart.
+func renameSettled(ctx context.Context, from, to string, attempts int, pause time.Duration) error {
+	var err error
+	for try := 1; ; try++ {
+		if err = rename(from, to); err == nil || try >= attempts {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(pause):
+		}
 	}
 }
 
