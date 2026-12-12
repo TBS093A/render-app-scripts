@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
+	"github.com/TBS093A/xgpu-agent/agent/internal/usage"
 )
 
 // Handle is a started container.
@@ -120,6 +121,9 @@ func (h *dockerHandle) read(r io.Reader) {
 }
 
 func (h *dockerHandle) Lines() <-chan string { return h.lines }
+
+// UsageTarget is the container, measured with docker stats.
+func (h *dockerHandle) UsageTarget() usage.Target { return usage.Target{Container: h.name} }
 
 func (h *dockerHandle) Wait() int {
 	<-h.done

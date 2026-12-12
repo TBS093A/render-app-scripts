@@ -22,6 +22,7 @@ import (
 	"github.com/TBS093A/xgpu-agent/agent/internal/sandbox"
 	"github.com/TBS093A/xgpu-agent/agent/internal/sysinfo"
 	"github.com/TBS093A/xgpu-agent/agent/internal/transfer"
+	"github.com/TBS093A/xgpu-agent/agent/internal/usage"
 )
 
 // version is set at build time (-ldflags "-X main.version=...").
@@ -98,6 +99,7 @@ func run() int {
 	metrics := &sysinfo.Metrics{}
 	a := agent.New(cfg, client, execRunner, transfer.NewHTTP(), sysinfo.Inventory, metrics.Collect)
 	a.Version, a.RunnerMode = version, runnerMode
+	a.Usage = usage.NewSampler()
 	if err := a.Run(ctx); err != nil {
 		slog.Error(err.Error() + ": check XGPU_SERVER_TOKEN")
 		return 2
